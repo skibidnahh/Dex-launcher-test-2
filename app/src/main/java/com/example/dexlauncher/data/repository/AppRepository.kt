@@ -129,6 +129,9 @@ class AppRepository(private val context: Context) {
             .filter { it.activityInfo.packageName != myPackageName }
             .map { resolveInfo ->
                 val pkg = resolveInfo.activityInfo.packageName
+                val appInfo = resolveInfo.activityInfo.applicationInfo
+                val isSystem = (appInfo.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0
+                val appCategory = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) appInfo.category else -1
                 val label = resolveInfo.loadLabel(pm).toString()
                 val activity = resolveInfo.activityInfo.name
                 val drawable = resolveInfo.loadIcon(pm)
@@ -143,7 +146,9 @@ class AppRepository(private val context: Context) {
                     activityName = activity,
                     isPinnedToDesktop = desktopPinnedSet.contains(pkg),
                     isPinnedToTaskbar = taskbarPinnedSet.contains(pkg),
-                    isRunning = runningSet.contains(pkg)
+                    isRunning = runningSet.contains(pkg),
+                    isSystemApp = isSystem,
+                    category = appCategory
                 )
             }
             .sortedBy { it.label.lowercase() }
@@ -313,10 +318,11 @@ class AppRepository(private val context: Context) {
         try {
             val output = shizukuManager.executeShell("dumpsys activity recents | grep -E 'realActivity=' | head -n 15")
             val regex = Regex("realActivity=([^/]+)/")
-            val matches = regex.findAll(output).map { it.groupValues[1] }.toSet()
+            val matches = regex.findAll(output).map { it.groupValues[1].trim() }.toSet()
             if (matches.isNotEmpty()) {
+                val filtered = matches.filter { it != context.packageName && it.isNotBlank() }.toSet()
                 val current = _runningPackages.value.toMutableSet()
-                current.addAll(matches.filter { it != context.packageName })
+                current.addAll(filtered)
                 _runningPackages.value = current
             }
         } catch (e: Exception) {

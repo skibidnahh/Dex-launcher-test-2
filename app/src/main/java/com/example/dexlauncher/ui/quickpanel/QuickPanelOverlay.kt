@@ -1,11 +1,18 @@
 package com.example.dexlauncher.ui.quickpanel
 
-import android.content.Intent
-import android.provider.Settings
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -14,102 +21,462 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.dexlauncher.service.StandbyStateManager
+import com.example.dexlauncher.shizuku.ShizukuManager
+import com.example.dexlauncher.shizuku.ShizukuStatus
+import com.example.dexlauncher.util.DesktopWindowHelper
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.*
+
+private val QpPanelBg = Color(0xEC1B222A)
+private val QpCardBg = Color(0x1BFFFFFF)
+private val QpCardActiveBg = Color(0x2BFFFFFF)
+private val QpIconOnBg = Color(0xFFFFFFFF)
+private val QpIconOnTint = Color(0xFF141920)
+private val QpIconOffBg = Color(0x24FFFFFF)
+private val QpAccentBlue = Color(0xFF3E91FF)
 
 @Composable
 fun QuickPanelOverlay(
     onDismiss: () -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    isFreeformLaunchMode: Boolean = true,
+    onToggleFreeformLaunchMode: () -> Unit = {},
+    targetDisplayId: Int = 0,
+    onSelectDisplay: (Int) -> Unit = {},
+    shizukuManager: ShizukuManager? = null
 ) {
     val context = LocalContext.current
-    var volume by remember { mutableStateOf(0.5f) }
+    val scope = rememberCoroutineScope()
+
+    var telemetry by remember { mutableStateOf(DesktopWindowHelper.readSystemTelemetry(context)) }
+    var brightness by remember { mutableFloatStateOf(DesktopWindowHelper.readBrightness(context)) }
+    var volume by remember { mutableFloatStateOf(telemetry.volumePct) }
+    var isMuted by remember { mutableStateOf(telemetry.isMuted) }
+    var isAutoRotate by remember { mutableStateOf(DesktopWindowHelper.isAutoRotateEnabled(context)) }
+    val displays = remember { DesktopWindowHelper.getDisplays(context) }
+    var showDisplayPicker by remember { mutableStateOf(false) }
+    val shizukuStatus = shizukuManager?.status?.collectAsState()?.value
+
+    var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        telemetry = DesktopWindowHelper.readSystemTelemetry(context)
+        brightness = DesktopWindowHelper.readBrightness(context)
+        volume = telemetry.volumePct
+        isMuted = telemetry.isMuted
+        isAutoRotate = DesktopWindowHelper.isAutoRotateEnabled(context)
+        while (true) {
+            nowMillis = System.currentTimeMillis()
+            delay(10000L)
+        }
+    }
+
+    val headerTimeStr = remember(nowMillis) {
+        SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(nowMillis))
+    }
+    val headerDateStr = remember(nowMillis) {
+        val cal = Calendar.getInstance().apply { timeInMillis = nowMillis }
+        val day = when (cal.get(Calendar.DAY_OF_WEEK)) {
+            Calendar.MONDAY -> "T.2"
+            Calendar.TUESDAY -> "T.3"
+            Calendar.WEDNESDAY -> "T.4"
+            Calendar.THURSDAY -> "T.5"
+            Calendar.FRIDAY -> "T.6"
+            Calendar.SATURDAY -> "T.7"
+            else -> "CN"
+        }
+        "$day, ${cal.get(Calendar.DAY_OF_MONTH)} Th${cal.get(Calendar.MONTH) + 1}"
+    }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Transparent)
-            .clickable(onClick = onDismiss),
+            .background(Color.Black.copy(alpha = 0.28f))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onDismiss
+            ),
         contentAlignment = Alignment.BottomEnd
     ) {
         Surface(
             modifier = Modifier
-                .padding(end = 16.dp, bottom = 64.dp)
-                .width(360.dp)
-                .clip(RoundedCornerShape(24.dp)),
-            color = Color(0xEE2A2A2A),
-            tonalElevation = 16.dp
+                .padding(end = 16.dp, bottom = 68.dp, start = 16.dp)
+                .widthIn(max = 392.dp)
+                .fillMaxWidth()
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {}
+                ),
+            shape = RoundedCornerShape(28.dp),
+            color = QpPanelBg,
+            tonalElevation = 18.dp,
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f))
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+                    .heightIn(max = 560.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                // Row 1: Wi-Fi & Bluetooth
+                // Header One UI: Giờ, ngày + Nút Standby / Cài đặt
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    QuickPanelTile(
-                        icon = Icons.Default.Wifi,
-                        title = "Wi-Fi",
-                        subtitle = "Bật",
-                        modifier = Modifier.weight(1f),
-                        onClick = {
-                            try {
-                                context.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS))
-                            } catch (_: Exception) {}
-                        }
-                    )
-                    QuickPanelTile(
-                        icon = Icons.Default.Bluetooth,
-                        title = "Bluetooth",
-                        subtitle = "Bật",
-                        modifier = Modifier.weight(1f),
-                        onClick = {
-                            try {
-                                context.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
-                            } catch (_: Exception) {}
-                        }
-                    )
-                }
-
-                // Row 2: Grid of toggles
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    QuickPanelSmallTile(icon = Icons.Default.VolumeUp, label = "Âm thanh") {}
-                    QuickPanelSmallTile(icon = Icons.Default.NetworkCell, label = "Dữ liệu") {}
-                    QuickPanelSmallTile(icon = Icons.Default.DarkMode, label = "Chế độ tối") {}
-                    QuickPanelSmallTile(icon = Icons.Default.ScreenRotation, label = "Xoay") {}
-                }
-
-                // Volume slider
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(Icons.Default.VolumeDown, contentDescription = null, tint = Color.White)
-                    Slider(
-                        value = volume,
-                        onValueChange = { volume = it },
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.weight(1f)
-                    )
-                    Icon(Icons.Default.VolumeUp, contentDescription = null, tint = Color.White)
+                    ) {
+                        Text(
+                            text = headerTimeStr,
+                            color = Color.White,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = headerDateStr,
+                            color = Color.White.copy(alpha = 0.72f),
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (telemetry.batteryPct >= 0) {
+                            Text(
+                                text = "• ${telemetry.batteryPct}%${if (telemetry.isCharging) " ⚡" else ""}",
+                                color = if (telemetry.isCharging) Color(0xFF7BE28A) else Color.White.copy(alpha = 0.65f),
+                                fontSize = 12.sp,
+                                maxLines = 1
+                            )
+                        }
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        IconButton(
+                            onClick = {
+                                StandbyStateManager.isInStandby = true
+                                onDismiss()
+                            },
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.PowerSettingsNew,
+                                contentDescription = "Màn hình chờ",
+                                tint = Color.White,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = onOpenSettings,
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Settings,
+                                contentDescription = "Cài đặt",
+                                tint = Color.White,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                    }
                 }
 
-                // Settings shortcut
-                Button(
-                    onClick = onOpenSettings,
-                    modifier = Modifier.fillMaxWidth()
+                // Hàng 1: 2 viên thuốc dài Wi-Fi & Bluetooth (One UI)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Icon(Icons.Default.Settings, contentDescription = null)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Cài đặt Launcher")
+                    QuickPanelTile(
+                        icon = if (telemetry.isWifiConnected) Icons.Default.Wifi else Icons.Default.WifiOff,
+                        title = "Wi-Fi",
+                        subtitle = if (telemetry.isWifiConnected) "Đã kết nối" else "Chưa kết nối",
+                        isActive = telemetry.isWifiConnected,
+                        modifier = Modifier.weight(1f),
+                        onClick = { DesktopWindowHelper.openInternetPanel(context) }
+                    )
+                    QuickPanelTile(
+                        icon = if (telemetry.isBluetoothOn) Icons.Default.BluetoothConnected else Icons.Default.BluetoothDisabled,
+                        title = "Bluetooth",
+                        subtitle = if (telemetry.isBluetoothOn) "Đang bật" else "Đang tắt",
+                        isActive = telemetry.isBluetoothOn,
+                        modifier = Modifier.weight(1f),
+                        onClick = { DesktopWindowHelper.openBluetoothSettings(context) }
+                    )
+                }
+
+                // Thẻ lưới 8 nút tròn (Trắng sáng khi BẬT, tối mờ khi TẮT, chữ dưới vòng tròn)
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(26.dp),
+                    color = QpCardBg
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceEvenly
+                        ) {
+                            QuickPanelSmallTile(
+                                icon = if (isMuted) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
+                                label = if (isMuted) "Đã tắt tiếng" else "Âm thanh",
+                                isActive = !isMuted,
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    isMuted = DesktopWindowHelper.toggleMute(context)
+                                    telemetry = DesktopWindowHelper.readSystemTelemetry(context)
+                                    volume = telemetry.volumePct
+                                }
+                            )
+                            QuickPanelSmallTile(
+                                icon = if (isFreeformLaunchMode) Icons.Default.PictureInPictureAlt else Icons.Default.Fullscreen,
+                                label = if (isFreeformLaunchMode) "Cửa sổ nổi" else "Toàn màn",
+                                isActive = isFreeformLaunchMode,
+                                modifier = Modifier.weight(1f),
+                                onClick = onToggleFreeformLaunchMode
+                            )
+                            QuickPanelSmallTile(
+                                icon = Icons.Default.ScreenRotation,
+                                label = if (isAutoRotate) "Tự xoay" else "Khóa xoay",
+                                isActive = isAutoRotate,
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    isAutoRotate = DesktopWindowHelper.toggleAutoRotate(context)
+                                }
+                            )
+                            QuickPanelSmallTile(
+                                icon = Icons.Default.Screenshot,
+                                label = "Chụp màn",
+                                isActive = shizukuStatus is ShizukuStatus.Connected,
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    scope.launch {
+                                        DesktopWindowHelper.triggerScreenshotViaShizuku(context, shizukuManager)
+                                    }
+                                }
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceEvenly
+                        ) {
+                            QuickPanelSmallTile(
+                                icon = Icons.Default.Wifi,
+                                label = "Mạng",
+                                isActive = telemetry.isWifiConnected,
+                                modifier = Modifier.weight(1f),
+                                onClick = { DesktopWindowHelper.openInternetPanel(context) }
+                            )
+                            QuickPanelSmallTile(
+                                icon = Icons.Default.DesktopWindows,
+                                label = "Màn hình",
+                                isActive = displays.size > 1,
+                                modifier = Modifier.weight(1f),
+                                onClick = { DesktopWindowHelper.openDisplaySettings(context) }
+                            )
+                            QuickPanelSmallTile(
+                                icon = Icons.Default.NightlightRound,
+                                label = "Màn chờ",
+                                isActive = false,
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    StandbyStateManager.isInStandby = true
+                                    onDismiss()
+                                }
+                            )
+                            QuickPanelSmallTile(
+                                icon = Icons.Default.Settings,
+                                label = "Cài đặt",
+                                isActive = false,
+                                modifier = Modifier.weight(1f),
+                                onClick = onOpenSettings
+                            )
+                        }
+                    }
+                }
+
+                // Thẻ thanh trượt dạng viên thuốc dày đặc trưng One UI (Độ sáng & Âm lượng Media)
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(26.dp),
+                    color = QpCardBg
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        OneUiPillSlider(
+                            value = brightness,
+                            onValueChange = { newVal ->
+                                brightness = newVal
+                                DesktopWindowHelper.setBrightness(context, newVal)
+                            },
+                            icon = Icons.Default.LightMode,
+                            contentDescription = "Độ sáng màn hình",
+                            trailingText = "${(brightness * 100).toInt()}%"
+                        )
+
+                        OneUiPillSlider(
+                            value = volume,
+                            onValueChange = { newVal ->
+                                volume = newVal
+                                isMuted = newVal <= 0.01f
+                                DesktopWindowHelper.setMediaVolume(context, newVal)
+                            },
+                            icon = if (isMuted || volume <= 0.01f) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
+                            contentDescription = "Âm lượng Media",
+                            trailingText = "${(volume * 100).toInt()}%"
+                        )
+                    }
+                }
+
+                // Bộ chọn màn hình đầu ra (mở rộng khi chạm)
+                if (showDisplayPicker && displays.isNotEmpty()) {
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        items(displays, key = { it.displayId }) { disp ->
+                            val selected = disp.displayId == targetDisplayId
+                            Surface(
+                                onClick = { onSelectDisplay(disp.displayId) },
+                                shape = CircleShape,
+                                color = if (selected) QpAccentBlue else QpCardBg,
+                                border = BorderStroke(1.dp, if (selected) QpAccentBlue else Color.White.copy(alpha = 0.12f))
+                            ) {
+                                Text(
+                                    text = "${disp.name} (${disp.width}×${disp.height})",
+                                    color = Color.White,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Hàng đáy: 2 nút viên thuốc (Đầu ra màn hình & Cài đặt DeX)
+                val activeDisplayName = displays.find { it.displayId == targetDisplayId }?.name ?: "Màn hình chính"
+                val shizukuSub = when (shizukuStatus) {
+                    is ShizukuStatus.Connected -> "Shizuku: Sẵn sàng"
+                    is ShizukuStatus.PermissionNeeded -> "Shizuku: Chờ quyền"
+                    else -> "DeX Launcher"
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Surface(
+                        onClick = {
+                            if (displays.size > 1) {
+                                showDisplayPicker = !showDisplayPicker
+                            } else {
+                                DesktopWindowHelper.openDisplaySettings(context)
+                            }
+                        },
+                        shape = RoundedCornerShape(24.dp),
+                        color = QpCardBg,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(54.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Cast,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(19.dp)
+                            )
+                            Column {
+                                Text(
+                                    text = "Đầu ra",
+                                    color = Color.White,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1
+                                )
+                                Text(
+                                    text = activeDisplayName,
+                                    color = Color.White.copy(alpha = 0.65f),
+                                    fontSize = 10.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+
+                    Surface(
+                        onClick = onOpenSettings,
+                        shape = RoundedCornerShape(24.dp),
+                        color = QpCardBg,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(54.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Tune,
+                                contentDescription = null,
+                                tint = if (shizukuStatus is ShizukuStatus.Connected) Color(0xFF7BE28A) else Color.White,
+                                modifier = Modifier.size(19.dp)
+                            )
+                            Column {
+                                Text(
+                                    text = "Cài đặt DeX",
+                                    color = Color.White,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1
+                                )
+                                Text(
+                                    text = shizukuSub,
+                                    color = Color.White.copy(alpha = 0.65f),
+                                    fontSize = 10.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -117,31 +484,123 @@ fun QuickPanelOverlay(
 }
 
 @Composable
+private fun OneUiPillSlider(
+    value: Float,
+    onValueChange: (Float) -> Unit,
+    icon: ImageVector,
+    contentDescription: String,
+    trailingText: String
+) {
+    val clamped = value.coerceIn(0f, 1f)
+    val currentOnValueChange by rememberUpdatedState(onValueChange)
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(42.dp)
+            .clip(CircleShape)
+            .background(Color(0x26FFFFFF))
+            .pointerInput(Unit) {
+                detectTapGestures { offset ->
+                    val frac = (offset.x / size.width.toFloat()).coerceIn(0.02f, 1f)
+                    currentOnValueChange(frac)
+                }
+            }
+            .pointerInput(Unit) {
+                detectHorizontalDragGestures { change, _ ->
+                    change.consume()
+                    val frac = (change.position.x / size.width.toFloat()).coerceIn(0.02f, 1f)
+                    currentOnValueChange(frac)
+                }
+            },
+        contentAlignment = Alignment.CenterStart
+    ) {
+        val fillFraction = clamped.coerceAtLeast(0.14f)
+        Box(
+            modifier = Modifier
+                .fillMaxHeight()
+                .fillMaxWidth(fillFraction)
+                .clip(CircleShape)
+                .background(Color.White.copy(alpha = 0.94f))
+        )
+
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 14.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = Color(0xFF1A2029),
+                modifier = Modifier.size(19.dp)
+            )
+            Text(
+                text = trailingText,
+                color = if (clamped > 0.86f) Color(0xFF1A2029) else Color.White.copy(alpha = 0.85f),
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+    }
+}
+
+@Composable
 fun QuickPanelTile(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    icon: ImageVector,
     title: String,
     subtitle: String,
     modifier: Modifier = Modifier,
+    isActive: Boolean = true,
     onClick: () -> Unit
 ) {
     Surface(
         modifier = modifier
-            .height(64.dp)
-            .clip(RoundedCornerShape(32.dp))
+            .height(60.dp)
+            .clip(RoundedCornerShape(26.dp))
             .clickable(onClick = onClick),
-        color = Color(0xFF3A3A3A)
+        color = if (isActive) QpCardActiveBg else QpCardBg,
+        shape = RoundedCornerShape(26.dp)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 16.dp),
+                .padding(horizontal = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Icon(icon, contentDescription = null, tint = Color.Cyan)
-            Column {
-                Text(text = title, color = Color.White, fontSize = 14.sp)
-                Text(text = subtitle, color = Color.Gray, fontSize = 12.sp)
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .background(if (isActive) QpIconOnBg else QpIconOffBg),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = if (isActive) QpIconOnTint else Color.White,
+                    modifier = Modifier.size(19.dp)
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    color = Color.White,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = subtitle,
+                    color = Color.White.copy(alpha = 0.68f),
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     }
@@ -149,26 +608,41 @@ fun QuickPanelTile(
 
 @Composable
 fun QuickPanelSmallTile(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    icon: ImageVector,
     label: String,
+    isActive: Boolean = false,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier
-            .clip(RoundedCornerShape(12.dp))
+        modifier = modifier
+            .clip(RoundedCornerShape(16.dp))
             .clickable(onClick = onClick)
-            .padding(8.dp)
+            .padding(vertical = 4.dp, horizontal = 2.dp)
     ) {
         Box(
             modifier = Modifier
-                .size(48.dp)
-                .background(Color(0xFF3A3A3A), RoundedCornerShape(24.dp)),
+                .size(46.dp)
+                .clip(CircleShape)
+                .background(if (isActive) QpIconOnBg else QpIconOffBg),
             contentAlignment = Alignment.Center
         ) {
-            Icon(icon, contentDescription = null, tint = Color.White)
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = if (isActive) QpIconOnTint else Color.White,
+                modifier = Modifier.size(21.dp)
+            )
         }
-        Spacer(modifier = Modifier.height(4.dp))
-        Text(text = label, color = Color.White, fontSize = 11.sp)
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            text = label,
+            color = Color.White.copy(alpha = 0.9f),
+            fontSize = 11.sp,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }

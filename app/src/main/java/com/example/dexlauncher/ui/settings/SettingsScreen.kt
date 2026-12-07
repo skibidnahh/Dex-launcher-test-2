@@ -1,10 +1,13 @@
 package com.example.dexlauncher.ui.settings
 
+import android.app.Activity
 import android.content.Intent
-import android.net.Uri
 import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -12,6 +15,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -29,6 +33,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -38,16 +43,27 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.dexlauncher.DeXApplication
 import com.example.dexlauncher.data.model.DeXWallpaperPreset
 import com.example.dexlauncher.data.repository.LauncherSettings
 import com.example.dexlauncher.data.repository.SettingsRepository
+import com.example.dexlauncher.shizuku.ShizukuStatus
 import com.example.dexlauncher.ui.standby.StandbyClockView
 import com.example.dexlauncher.ui.wallpaper.WallpaperBackground
+import com.example.dexlauncher.util.DesktopWindowHelper
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
 import java.io.FileOutputStream
 import kotlin.math.abs
+
+private val OneUiPageBg = Color(0xFFF2F2F5)
+private val OneUiCardBg = Color(0xFFFFFFFF)
+private val OneUiTextPrimary = Color(0xFF111111)
+private val OneUiTextSecondary = Color(0xFF7A7A80)
+private val OneUiDivider = Color(0x14000000)
+private val OneUiAccent = Color(0xFF3E91FF)
+private val OneUiSoftButton = Color(0xFFE4E6EC)
 
 sealed class SettingsPage {
     object Main : SettingsPage()
@@ -64,6 +80,14 @@ sealed class SettingsPage {
     object About : SettingsPage()
 }
 
+private data class SettingsMenuEntry(
+    val page: SettingsPage,
+    val icon: ImageVector,
+    val iconBg: Color,
+    val title: String,
+    val desc: String
+)
+
 @Composable
 fun SettingsScreen(
     settingsRepository: SettingsRepository,
@@ -72,12 +96,14 @@ fun SettingsScreen(
     onDismiss: () -> Unit
 ) {
     var currentPage by remember { mutableStateOf(initialPage) }
+    var isSearching by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.72f))
+            .background(Color.Black.copy(alpha = 0.55f))
             .pointerInput(Unit) {
                 detectTapGestures { onDismiss() }
             },
@@ -87,47 +113,52 @@ fun SettingsScreen(
             modifier = Modifier
                 .fillMaxWidth(0.94f)
                 .fillMaxHeight(0.92f)
-                .widthIn(max = 750.dp)
-                .clip(RoundedCornerShape(24.dp))
+                .widthIn(max = 720.dp)
+                .clip(RoundedCornerShape(28.dp))
                 .pointerInput(Unit) {
-                    detectTapGestures { /* Chặn chạm vào trong modal */ }
+                    detectTapGestures { /* Chặn chạm ra ngoài */ }
                 },
-            color = Color(0xFF181818),
-            tonalElevation = 16.dp
+            color = OneUiPageBg,
+            tonalElevation = 12.dp
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(20.dp)
+                    .padding(horizontal = 16.dp, vertical = 14.dp)
             ) {
-                // Top App Bar
+                // Top Header One UI: nhỏ gọn bên trái + nút tìm kiếm & xong bên phải
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.weight(1f, fill = false)
+                        modifier = Modifier.weight(1f)
                     ) {
                         if (currentPage !is SettingsPage.Main) {
-                            IconButton(onClick = { currentPage = SettingsPage.Main }) {
+                            IconButton(
+                                onClick = { currentPage = SettingsPage.Main },
+                                modifier = Modifier.size(40.dp)
+                            ) {
                                 Icon(
-                                    Icons.AutoMirrored.Filled.ArrowBack,
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                                     contentDescription = "Quay lại",
-                                    tint = Color.White
+                                    tint = OneUiTextPrimary
                                 )
                             }
-                            Spacer(modifier = Modifier.width(6.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
                         }
                         Text(
                             text = when (currentPage) {
-                                is SettingsPage.Main -> "Cài đặt DeX"
-                                is SettingsPage.Standby -> "Màn hình chờ (Standby)"
+                                is SettingsPage.Main -> "Cài đặt"
+                                is SettingsPage.Standby -> "Màn hình chờ"
                                 is SettingsPage.Desktop -> "Màn hình chính"
                                 is SettingsPage.Wallpaper -> "Hình nền"
-                                is SettingsPage.Taskbar -> "Thanh tác vụ (Taskbar)"
-                                is SettingsPage.Icons -> "Biểu tượng ứng dụng"
+                                is SettingsPage.Taskbar -> "Thanh tác vụ"
+                                is SettingsPage.Icons -> "Biểu tượng"
                                 is SettingsPage.Typography -> "Phông chữ & Đồng hồ"
                                 is SettingsPage.Animations -> "Hiệu ứng chuyển động"
                                 is SettingsPage.HiddenApps -> "Ứng dụng đã ẩn"
@@ -135,7 +166,7 @@ fun SettingsScreen(
                                 is SettingsPage.Permissions -> "Quyền & Tương thích"
                                 is SettingsPage.About -> "Giới thiệu"
                             },
-                            color = Color.White,
+                            color = OneUiTextPrimary,
                             fontSize = 20.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
@@ -144,36 +175,95 @@ fun SettingsScreen(
                     }
 
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         if (currentPage is SettingsPage.Main) {
-                            OutlinedButton(
+                            IconButton(
+                                onClick = {
+                                    isSearching = !isSearching
+                                    if (!isSearching) searchQuery = ""
+                                },
+                                modifier = Modifier.size(38.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (isSearching) Icons.Default.Close else Icons.Default.Search,
+                                    contentDescription = "Tìm kiếm cài đặt",
+                                    tint = OneUiTextPrimary
+                                )
+                            }
+
+                            Surface(
                                 onClick = {
                                     scope.launch { settingsRepository.resetToDefaults() }
                                 },
-                                colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFFF5252))
+                                shape = CircleShape,
+                                color = OneUiSoftButton
                             ) {
-                                Text("Khôi phục mặc định", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    text = "Khôi phục",
+                                    color = Color(0xFFD93025),
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                                )
                             }
                         }
-                        Button(
+
+                        Surface(
                             onClick = onDismiss,
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00897B))
+                            shape = CircleShape,
+                            color = OneUiAccent
                         ) {
-                            Text("Xong", color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                text = "Xong",
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                            )
                         }
                     }
                 }
 
-                Spacer(modifier = Modifier.height(14.dp))
+                AnimatedVisibility(visible = isSearching && currentPage is SettingsPage.Main) {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = { Text("Tìm cài đặt...", color = OneUiTextSecondary, fontSize = 14.sp) },
+                        leadingIcon = {
+                            Icon(Icons.Default.Search, contentDescription = null, tint = OneUiTextSecondary)
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(24.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = OneUiCardBg,
+                            unfocusedContainerColor = OneUiCardBg,
+                            focusedTextColor = OneUiTextPrimary,
+                            unfocusedTextColor = OneUiTextPrimary,
+                            focusedBorderColor = OneUiAccent,
+                            unfocusedBorderColor = Color.Transparent
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 10.dp)
+                    )
+                }
 
-                // Content Pages
+                Spacer(modifier = Modifier.height(12.dp))
+
                 Box(modifier = Modifier.weight(1f)) {
                     when (currentPage) {
                         is SettingsPage.Main -> MainSettingsList(
                             settings = settings,
-                            onNavigate = { currentPage = it }
+                            searchQuery = searchQuery,
+                            onNavigate = {
+                                isSearching = false
+                                searchQuery = ""
+                                currentPage = it
+                            }
                         )
                         is SettingsPage.Standby -> StandbySettingsPage(settings = settings, settingsRepository = settingsRepository)
                         is SettingsPage.Desktop -> DesktopSettingsPage(settings = settings, settingsRepository = settingsRepository)
@@ -196,37 +286,201 @@ fun SettingsScreen(
 @Composable
 fun MainSettingsList(
     settings: LauncherSettings,
+    searchQuery: String = "",
     onNavigate: (SettingsPage) -> Unit
 ) {
+    val context = LocalContext.current
+    val displays = remember { DesktopWindowHelper.getDisplays(context) }
+
+    val displayGroup = remember {
+        listOf(
+            SettingsMenuEntry(
+                page = SettingsPage.Standby,
+                icon = Icons.Default.Lock,
+                iconBg = Color(0xFF00BFA5),
+                title = "Màn hình chờ",
+                desc = "Kiểu đồng hồ • Vị trí kéo thả • Màu sắc"
+            ),
+            SettingsMenuEntry(
+                page = SettingsPage.Desktop,
+                icon = Icons.Default.Home,
+                iconBg = Color(0xFF7CB342),
+                title = "Màn hình chính",
+                desc = "Bố cục lưới • Cửa sổ nổi • Màn hình ngoài"
+            ),
+            SettingsMenuEntry(
+                page = SettingsPage.Wallpaper,
+                icon = Icons.Default.Wallpaper,
+                iconBg = Color(0xFFE91E63),
+                title = "Hình nền",
+                desc = "Màn hình chính và chờ • Video • Tự đổi theo giờ"
+            ),
+            SettingsMenuEntry(
+                page = SettingsPage.Icons,
+                icon = Icons.Default.GridView,
+                iconBg = Color(0xFF9C27B0),
+                title = "Biểu tượng",
+                desc = "Kích thước • Độ bo góc • Nhãn ứng dụng"
+            )
+        )
+    }
+
+    val systemGroup = remember {
+        listOf(
+            SettingsMenuEntry(
+                page = SettingsPage.Taskbar,
+                icon = Icons.Default.ViewCarousel,
+                iconBg = Color(0xFF00ACC1),
+                title = "Thanh tác vụ",
+                desc = "Tự động ẩn • Ghim ứng dụng"
+            ),
+            SettingsMenuEntry(
+                page = SettingsPage.Typography,
+                icon = Icons.Default.TextFields,
+                iconBg = OneUiAccent,
+                title = "Phông chữ & Đồng hồ",
+                desc = "Nhập phông .ttf/.otf • Kiểu chữ"
+            ),
+            SettingsMenuEntry(
+                page = SettingsPage.Animations,
+                icon = Icons.Default.Speed,
+                iconBg = Color(0xFFFF9800),
+                title = "Hiệu ứng chuyển động",
+                desc = "Chế độ toàn màn hình ngang • Tốc độ"
+            ),
+            SettingsMenuEntry(
+                page = SettingsPage.HiddenApps,
+                icon = Icons.Default.VisibilityOff,
+                iconBg = Color(0xFF26A69A),
+                title = "Ứng dụng đã ẩn",
+                desc = "Quản lý app ẩn trong ngăn ứng dụng"
+            )
+        )
+    }
+
+    val advancedGroup = remember {
+        listOf(
+            SettingsMenuEntry(
+                page = SettingsPage.ShizukuBeta,
+                icon = Icons.Default.Widgets,
+                iconBg = Color(0xFF3B82F6),
+                title = "Shizuku (BETA)",
+                desc = "Đa cửa sổ Freeform • Chụp màn hình"
+            ),
+            SettingsMenuEntry(
+                page = SettingsPage.Permissions,
+                icon = Icons.Default.AdminPanelSettings,
+                iconBg = Color(0xFF5C6BC0),
+                title = "Quyền & Tương thích",
+                desc = "Usage Access • Lệnh ADB"
+            ),
+            SettingsMenuEntry(
+                page = SettingsPage.About,
+                icon = Icons.Default.Info,
+                iconBg = Color(0xFF78909C),
+                title = "Giới thiệu",
+                desc = "DeX Launcher v2.0 • Thông tin phiên bản"
+            )
+        )
+    }
+
+    val q = searchQuery.trim().lowercase()
+    val filteredGroups = remember(q, displayGroup, systemGroup, advancedGroup) {
+        listOf(displayGroup, systemGroup, advancedGroup)
+            .map { group ->
+                if (q.isEmpty()) group
+                else group.filter {
+                    it.title.lowercase().contains(q) || it.desc.lowercase().contains(q)
+                }
+            }
+            .filter { it.isNotEmpty() }
+    }
+
     LazyColumn(
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
         modifier = Modifier.fillMaxSize()
     ) {
-        item {
-            SettingsCard(title = "Hiển thị & Giao diện") {
-                SettingsItem(icon = Icons.Default.Lock, iconBg = Color(0xFFE91E63), title = "Màn hình chờ (Standby)", desc = "Đồng hồ, vị trí kéo thả, màu sắc, hiệu ứng") { onNavigate(SettingsPage.Standby) }
-                SettingsItem(icon = Icons.Default.Home, iconBg = Color(0xFF4CAF50), title = "Màn hình chính", desc = "Bố cục lưới, kích thước icon, lề desktop") { onNavigate(SettingsPage.Desktop) }
-                SettingsItem(icon = Icons.Default.Wallpaper, iconBg = Color(0xFF2196F3), title = "Hình nền", desc = "Ảnh/Video màn hình chính và standby, độ mờ") { onNavigate(SettingsPage.Wallpaper) }
-                SettingsItem(icon = Icons.Default.Star, iconBg = Color(0xFFFF9800), title = "Biểu tượng", desc = "Độ bo góc, nhãn icon, kích thước") { onNavigate(SettingsPage.Icons) }
+        // Thẻ hồ sơ / trạng thái đầu trang giống Samsung One UI Settings (Ảnh 4)
+        if (q.isEmpty()) {
+            item {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(26.dp),
+                    color = OneUiCardBg
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onNavigate(SettingsPage.Desktop) }
+                            .padding(horizontal = 18.dp, vertical = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "DeX Launcher",
+                                color = OneUiTextPrimary,
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = "${if (settings.launchInFreeform) "Cửa sổ nổi" else "Toàn màn hình"} • ${displays.size} màn hình",
+                                color = OneUiTextSecondary,
+                                fontSize = 13.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(46.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFFD0D3DA)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Person,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(28.dp)
+                            )
+                        }
+                    }
+                }
             }
         }
 
-        item {
-            SettingsCard(title = "Hệ thống & Tác vụ") {
-                SettingsItem(icon = Icons.Default.Menu, iconBg = Color(0xFF9C27B0), title = "Thanh tác vụ (Taskbar)", desc = "Tự động ẩn, ghim ứng dụng") { onNavigate(SettingsPage.Taskbar) }
-                SettingsItem(icon = Icons.Default.Edit, iconBg = Color(0xFF00BCD4), title = "Phông chữ & Đồng hồ", desc = "Tùy chỉnh font .ttf/.otf, kiểu dáng đồng hồ") { onNavigate(SettingsPage.Typography) }
-                SettingsItem(icon = Icons.Default.PlayArrow, iconBg = Color(0xFF795548), title = "Hiệu ứng chuyển động", desc = "Tốc độ animation, chế độ toàn màn hình ngang") { onNavigate(SettingsPage.Animations) }
-                SettingsItem(icon = Icons.Default.Delete, iconBg = Color(0xFF607D8B), title = "Ứng dụng đã ẩn", desc = "Quản lý các app ẩn trong app drawer") { onNavigate(SettingsPage.HiddenApps) }
+        items(filteredGroups) { group ->
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(26.dp),
+                color = OneUiCardBg
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    group.forEachIndexed { index, entry ->
+                        SettingsItem(
+                            icon = entry.icon,
+                            iconBg = entry.iconBg,
+                            title = entry.title,
+                            desc = entry.desc,
+                            onClick = { onNavigate(entry.page) }
+                        )
+                        if (index < group.lastIndex) {
+                            HorizontalDivider(
+                                modifier = Modifier.padding(start = 68.dp, end = 18.dp),
+                                thickness = 0.8.dp,
+                                color = OneUiDivider
+                            )
+                        }
+                    }
+                }
             }
         }
 
-        item {
-            SettingsCard(title = "Nâng cao & Tương thích") {
-                SettingsItem(icon = Icons.Default.Build, iconBg = Color(0xFFE65100), title = "Shizuku (BETA)", desc = "Kết nối Shizuku để chạy freeform nâng cao") { onNavigate(SettingsPage.ShizukuBeta) }
-                SettingsItem(icon = Icons.Default.Settings, iconBg = Color(0xFF3F51B5), title = "Quyền & Tương thích", desc = "Usage stats, overlay, lệnh ADB") { onNavigate(SettingsPage.Permissions) }
-                SettingsItem(icon = Icons.Default.Info, iconBg = Color(0xFF009688), title = "Giới thiệu", desc = "DeX Launcher v2.0 tối ưu Android 10+") { onNavigate(SettingsPage.About) }
-            }
-        }
+        item { Spacer(modifier = Modifier.height(6.dp)) }
     }
 }
 
@@ -237,19 +491,18 @@ fun SettingsCard(
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
-        color = Color(0xFF242424),
-        tonalElevation = 4.dp
+        shape = RoundedCornerShape(26.dp),
+        color = OneUiCardBg
     ) {
         Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            modifier = Modifier.padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Text(
                 text = title,
-                color = Color(0xFF80CBC4),
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Bold,
+                color = OneUiAccent,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -260,7 +513,7 @@ fun SettingsCard(
 
 @Composable
 fun SettingsItem(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    icon: ImageVector,
     iconBg: Color,
     title: String,
     desc: String,
@@ -269,14 +522,13 @@ fun SettingsItem(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
-            .padding(12.dp),
+            .padding(horizontal = 16.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
             modifier = Modifier
-                .size(40.dp)
+                .size(38.dp)
                 .background(iconBg, CircleShape),
             contentAlignment = Alignment.Center
         ) {
@@ -288,24 +540,64 @@ fun SettingsItem(
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
-                color = Color.White,
-                fontSize = 15.sp,
+                color = OneUiTextPrimary,
+                fontSize = 15.5.sp,
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+            Spacer(modifier = Modifier.height(1.dp))
             Text(
                 text = desc,
-                color = Color.Gray,
-                fontSize = 12.sp,
-                maxLines = 1,
+                color = OneUiTextSecondary,
+                fontSize = 12.5.sp,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
         }
-
-        Icon(Icons.Default.KeyboardArrowRight, contentDescription = null, tint = Color.Gray)
     }
 }
+
+@Composable
+private fun OneUiSwitchSettingRow(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            color = OneUiTextPrimary,
+            fontSize = 14.5.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f).padding(end = 8.dp)
+        )
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Color.White,
+                checkedTrackColor = OneUiAccent,
+                uncheckedThumbColor = Color.White,
+                uncheckedTrackColor = Color(0xFFD0D3DA),
+                uncheckedBorderColor = Color.Transparent
+            )
+        )
+    }
+}
+
+@Composable
+private fun oneUiSliderColors() = SliderDefaults.colors(
+    thumbColor = OneUiAccent,
+    activeTrackColor = OneUiAccent,
+    inactiveTrackColor = Color(0xFFE0E2E8)
+)
 
 @Composable
 fun StandbySettingsPage(
@@ -350,12 +642,13 @@ fun StandbySettingsPage(
                 is24H,
                 showDate,
                 showSwipeUp,
-                clockAlignment
+                clockAlignment,
+                settings.clockStyle,
+                settings.clockColorMode
             )
         }
     }
 
-    // Debounce DataStore save by 300ms for continuous gestures
     LaunchedEffect(saveTrigger) {
         if (saveTrigger > 0) {
             delay(300L)
@@ -374,7 +667,9 @@ fun StandbySettingsPage(
                 is24H,
                 showDate,
                 showSwipeUp,
-                clockAlignment
+                clockAlignment,
+                settings.clockStyle,
+                settings.clockColorMode
             )
         }
     }
@@ -384,27 +679,17 @@ fun StandbySettingsPage(
 
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Preview Box 16:9 with Drag and Pinch-to-Zoom, max 55% height
             item {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "Xem trước màn hình chờ (Kéo 1 ngón di chuyển • Chụm 2 ngón đổi kích cỡ)",
-                        color = Color.LightGray,
-                        fontSize = 13.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-
+                SettingsCard(title = "Xem trước (Kéo di chuyển • Chụm đổi cỡ)") {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(max = maxPreviewHeight)
                             .aspectRatio(16f / 9f, matchHeightConstraintsFirst = false)
-                            .clip(RoundedCornerShape(16.dp))
+                            .clip(RoundedCornerShape(18.dp))
                             .background(Color.Black)
-                            .border(1.dp, Color(0xFF333333), RoundedCornerShape(16.dp))
                             .pointerInput(Unit) {
                                 detectTransformGestures(panZoomLock = false) { _, pan, zoom, _ ->
                                     if (zoom != 1f) {
@@ -447,25 +732,24 @@ fun StandbySettingsPage(
                             blur = settings.wallpaperBlur
                         )
 
-                        // Alignment guidelines
                         val isCenterHoriz = abs(clockOffsetX - 0.5f) < 0.01f
                         val isCenterVert = abs(clockOffsetY - 0.5f) < 0.01f
 
                         Canvas(modifier = Modifier.fillMaxSize()) {
                             if (isCenterHoriz) {
                                 drawLine(
-                                    color = Color(0x9900E5FF),
+                                    color = OneUiAccent.copy(alpha = 0.8f),
                                     start = Offset(size.width * 0.5f, 0f),
                                     end = Offset(size.width * 0.5f, size.height),
-                                    strokeWidth = 2.dp.toPx()
+                                    strokeWidth = 1.5.dp.toPx()
                                 )
                             }
                             if (isCenterVert) {
                                 drawLine(
-                                    color = Color(0x9900E5FF),
+                                    color = OneUiAccent.copy(alpha = 0.8f),
                                     start = Offset(0f, size.height * 0.5f),
                                     end = Offset(size.width, size.height * 0.5f),
-                                    strokeWidth = 2.dp.toPx()
+                                    strokeWidth = 1.5.dp.toPx()
                                 )
                             }
                         }
@@ -476,7 +760,6 @@ fun StandbySettingsPage(
                         )
                     }
 
-                    // Quick Reset & Alignment Actions
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -488,44 +771,40 @@ fun StandbySettingsPage(
                                 clockOffsetY = 0.4f
                                 clockScale = 1.0f
                                 saveImmediately()
-                            }
+                            },
+                            shape = CircleShape,
+                            border = BorderStroke(1.dp, Color(0xFFD0D3DA))
                         ) {
-                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Default.Refresh, contentDescription = null, tint = OneUiTextPrimary, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Đặt lại vị trí và kích cỡ", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("Đặt lại vị trí", color = OneUiTextPrimary, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
 
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            FilterChip(
-                                selected = clockAlignment == "left",
-                                onClick = {
-                                    clockAlignment = "left"
-                                    saveImmediately()
-                                },
-                                label = { Text("Trái", maxLines = 1, overflow = TextOverflow.Ellipsis) }
-                            )
-                            FilterChip(
-                                selected = clockAlignment == "center",
-                                onClick = {
-                                    clockAlignment = "center"
-                                    saveImmediately()
-                                },
-                                label = { Text("Giữa", maxLines = 1, overflow = TextOverflow.Ellipsis) }
-                            )
-                            FilterChip(
-                                selected = clockAlignment == "right",
-                                onClick = {
-                                    clockAlignment = "right"
-                                    saveImmediately()
-                                },
-                                label = { Text("Phải", maxLines = 1, overflow = TextOverflow.Ellipsis) }
-                            )
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf("left" to "Trái", "center" to "Giữa", "right" to "Phải").forEach { (key, label) ->
+                                val selected = clockAlignment == key
+                                Surface(
+                                    onClick = {
+                                        clockAlignment = key
+                                        saveImmediately()
+                                    },
+                                    shape = CircleShape,
+                                    color = if (selected) OneUiAccent else OneUiSoftButton
+                                ) {
+                                    Text(
+                                        text = label,
+                                        color = if (selected) Color.White else OneUiTextPrimary,
+                                        fontSize = 12.sp,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                 }
             }
 
-            // Color Picker Card
             item {
                 SettingsCard(title = "Màu sắc đồng hồ") {
                     ComposeColorPicker(
@@ -538,109 +817,72 @@ fun StandbySettingsPage(
                 }
             }
 
-            // Clock Display & Layout Card
             item {
                 SettingsCard(title = "Tùy chỉnh hiển thị") {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text("Định dạng 24 giờ", color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Switch(
-                                checked = is24H,
-                                onCheckedChange = {
-                                    is24H = it
-                                    saveImmediately()
-                                }
-                            )
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OneUiSwitchSettingRow("Định dạng 24 giờ", is24H) {
+                            is24H = it
+                            saveImmediately()
+                        }
+                        OneUiSwitchSettingRow("Hiển thị ngày tháng", showDate) {
+                            showDate = it
+                            saveImmediately()
+                        }
+                        OneUiSwitchSettingRow("Gợi ý 'Vuốt lên để mở'", showSwipeUp) {
+                            showSwipeUp = it
+                            saveImmediately()
+                        }
+                        OneUiSwitchSettingRow("Bóng đổ chữ (Shadow)", clockShadow) {
+                            clockShadow = it
+                            saveImmediately()
                         }
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text("Hiển thị ngày tháng", color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Switch(
-                                checked = showDate,
-                                onCheckedChange = {
-                                    showDate = it
-                                    saveImmediately()
-                                }
-                            )
-                        }
+                        HorizontalDivider(color = OneUiDivider)
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text("Hiển thị dòng chữ 'Vuốt lên để mở'", color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Switch(
-                                checked = showSwipeUp,
-                                onCheckedChange = {
-                                    showSwipeUp = it
-                                    saveImmediately()
-                                }
-                            )
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text("Hiệu ứng bóng đổ chữ (Shadow)", color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Switch(
-                                checked = clockShadow,
-                                onCheckedChange = {
-                                    clockShadow = it
-                                    saveImmediately()
-                                }
-                            )
-                        }
-
-                        Text("Kích thước đồng hồ (${String.format("%.2f", clockScale)}x)", color = Color.LightGray, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("Kích thước đồng hồ (${String.format("%.2f", clockScale)}x)", color = OneUiTextSecondary, fontSize = 13.sp)
                         Slider(
                             value = clockScale,
                             onValueChange = { clockScale = it },
                             onValueChangeFinished = { saveImmediately() },
-                            valueRange = 0.4f..3.0f
+                            valueRange = 0.4f..3.0f,
+                            colors = oneUiSliderColors()
                         )
 
-                        Text("Độ đậm phông chữ (Weight: $clockWeight)", color = Color.LightGray, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("Độ đậm phông chữ ($clockWeight)", color = OneUiTextSecondary, fontSize = 13.sp)
                         Slider(
                             value = clockWeight.toFloat(),
                             onValueChange = { clockWeight = it.toInt() },
                             onValueChangeFinished = { saveImmediately() },
                             valueRange = 100f..900f,
-                            steps = 7
+                            steps = 7,
+                            colors = oneUiSliderColors()
                         )
 
-                        Text("Khoảng cách chữ (${String.format("%.1f", clockLetterSpacing)}sp)", color = Color.LightGray, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("Khoảng cách chữ (${String.format("%.1f", clockLetterSpacing)}sp)", color = OneUiTextSecondary, fontSize = 13.sp)
                         Slider(
                             value = clockLetterSpacing,
                             onValueChange = { clockLetterSpacing = it },
                             onValueChangeFinished = { saveImmediately() },
-                            valueRange = -2f..10f
+                            valueRange = -2f..10f,
+                            colors = oneUiSliderColors()
                         )
 
-                        Text("Độ trong suốt (${(clockOpacity * 100).toInt()}%)", color = Color.LightGray, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("Độ trong suốt (${(clockOpacity * 100).toInt()}%)", color = OneUiTextSecondary, fontSize = 13.sp)
                         Slider(
                             value = clockOpacity,
                             onValueChange = { clockOpacity = it },
                             onValueChangeFinished = { saveImmediately() },
-                            valueRange = 0.1f..1.0f
+                            valueRange = 0.1f..1.0f,
+                            colors = oneUiSliderColors()
                         )
 
-                        Text("Độ mờ chữ Blur (${String.format("%.1f", clockBlur)}dp)", color = Color.LightGray, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("Độ mờ chữ Blur (${String.format("%.1f", clockBlur)}dp)", color = OneUiTextSecondary, fontSize = 13.sp)
                         Slider(
                             value = clockBlur,
                             onValueChange = { clockBlur = it },
                             onValueChangeFinished = { saveImmediately() },
-                            valueRange = 0f..15f
+                            valueRange = 0f..15f,
+                            colors = oneUiSliderColors()
                         )
                     }
                 }
@@ -652,8 +894,13 @@ fun StandbySettingsPage(
 @Composable
 fun ComposeColorPicker(
     selectedColor: Int,
-    onColorChanged: (Int) -> Unit
+    onColorChanged: (Int) -> Unit,
+    isDarkTheme: Boolean = false
 ) {
+    val labelColor = if (isDarkTheme) Color.White.copy(alpha = 0.72f) else OneUiTextSecondary
+    val primaryColor = if (isDarkTheme) Color.White else OneUiTextPrimary
+    val borderColor = if (isDarkTheme) Color.White.copy(alpha = 0.2f) else Color(0xFFD0D3DA)
+
     val initialHsv = remember {
         val array = FloatArray(3)
         android.graphics.Color.colorToHSV(selectedColor, array)
@@ -678,7 +925,6 @@ fun ComposeColorPicker(
         if (selectedColor != lastEmittedColor) {
             val hsv = FloatArray(3)
             android.graphics.Color.colorToHSV(selectedColor, hsv)
-            // Giữ hue khi sat hoặc value bằng 0
             if (hsv[1] > 0.01f && hsv[2] > 0.01f) {
                 hue = hsv[0]
             }
@@ -702,11 +948,10 @@ fun ComposeColorPicker(
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        // Preset Palette Row
         val presetColors = remember {
             listOf(
                 0xFFFFFFFF.toInt(),
-                0xFF00E5FF.toInt(),
+                0xFF3E91FF.toInt(),
                 0xFF00B0FF.toInt(),
                 0xFF00897B.toInt(),
                 0xFF69F0AE.toInt(),
@@ -719,7 +964,7 @@ fun ComposeColorPicker(
             )
         }
 
-        Text("Bảng màu gợi ý", color = Color.LightGray, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text("Bảng màu gợi ý", color = labelColor, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         LazyRow(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier.fillMaxWidth()
@@ -732,8 +977,8 @@ fun ComposeColorPicker(
                         .clip(CircleShape)
                         .background(Color(colorInt))
                         .border(
-                            width = if (isSelected) 3.dp else 1.dp,
-                            color = if (isSelected) Color(0xFF00E5FF) else Color.DarkGray,
+                            width = if (isSelected) 2.5.dp else 1.dp,
+                            color = if (isSelected) OneUiAccent else borderColor,
                             shape = CircleShape
                         )
                         .clickable {
@@ -747,8 +992,7 @@ fun ComposeColorPicker(
             }
         }
 
-        // Saturation & Value 2D Touch Area
-        Text("Độ bão hòa & Độ sáng (Saturation / Value)", color = Color.LightGray, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text("Độ bão hòa & Độ sáng", color = labelColor, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         val pureHueColor = remember(hue) {
             Color(android.graphics.Color.HSVToColor(floatArrayOf(hue, 1f, 1f)))
         }
@@ -757,7 +1001,7 @@ fun ComposeColorPicker(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(130.dp)
-                .clip(RoundedCornerShape(12.dp))
+                .clip(RoundedCornerShape(16.dp))
                 .pointerInput(Unit) {
                     detectDragGestures(
                         onDragStart = { offset ->
@@ -778,52 +1022,28 @@ fun ComposeColorPicker(
             val heightPx = constraints.maxHeight.toFloat()
 
             Canvas(modifier = Modifier.fillMaxSize()) {
-                // Hue base background
                 drawRect(color = pureHueColor)
-                // White to transparent horizontal gradient for Saturation
-                drawRect(
-                    brush = Brush.horizontalGradient(
-                        colors = listOf(Color.White, Color.Transparent)
-                    )
-                )
-                // Transparent to black vertical gradient for Value
-                drawRect(
-                    brush = Brush.verticalGradient(
-                        colors = listOf(Color.Transparent, Color.Black)
-                    )
-                )
-                // Selector circle
+                drawRect(brush = Brush.horizontalGradient(listOf(Color.White, Color.Transparent)))
+                drawRect(brush = Brush.verticalGradient(listOf(Color.Transparent, Color.Black)))
                 val thumbX = sat * widthPx
                 val thumbY = (1f - value) * heightPx
-                drawCircle(
-                    color = Color.White,
-                    radius = 8.dp.toPx(),
-                    center = Offset(thumbX, thumbY)
-                )
-                drawCircle(
-                    color = Color.Black,
-                    radius = 6.dp.toPx(),
-                    center = Offset(thumbX, thumbY)
-                )
+                drawCircle(color = Color.White, radius = 8.dp.toPx(), center = Offset(thumbX, thumbY))
+                drawCircle(color = Color.Black, radius = 6.dp.toPx(), center = Offset(thumbX, thumbY))
             }
         }
 
-        // Hue Rainbow Slider
-        Text("Tông màu (Hue: ${hue.toInt()}°)", color = Color.LightGray, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text("Tông màu (${hue.toInt()}°)", color = labelColor, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(28.dp)
-                .clip(RoundedCornerShape(14.dp))
+                .height(26.dp)
+                .clip(CircleShape)
                 .background(
                     Brush.horizontalGradient(
-                        colors = listOf(
-                            Color.Red, Color.Yellow, Color.Green,
-                            Color.Cyan, Color.Blue, Color.Magenta, Color.Red
-                        )
+                        listOf(Color.Red, Color.Yellow, Color.Green, Color.Cyan, Color.Blue, Color.Magenta, Color.Red)
                     )
                 )
-                .border(1.dp, Color(0xFF444444), RoundedCornerShape(14.dp))
+                .border(1.dp, borderColor, CircleShape)
                 .pointerInput(Unit) {
                     detectDragGestures(
                         onDragStart = { offset ->
@@ -839,8 +1059,7 @@ fun ComposeColorPicker(
                 }
         )
 
-        // Alpha Slider
-        Text("Độ đậm trong suốt (Alpha: ${(alpha * 100).toInt()}%)", color = Color.LightGray, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text("Độ đậm (${(alpha * 100).toInt()}%)", color = labelColor, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         val opaqueColor = remember(hue, sat, value) {
             Color(android.graphics.Color.HSVToColor(floatArrayOf(hue, sat, value)))
         }
@@ -849,16 +1068,11 @@ fun ComposeColorPicker(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(24.dp)
-                .clip(RoundedCornerShape(12.dp))
+                .clip(CircleShape)
                 .background(
-                    Brush.horizontalGradient(
-                        colors = listOf(
-                            opaqueColor.copy(alpha = 0f),
-                            opaqueColor.copy(alpha = 1f)
-                        )
-                    )
+                    Brush.horizontalGradient(listOf(opaqueColor.copy(alpha = 0f), opaqueColor.copy(alpha = 1f)))
                 )
-                .border(1.dp, Color(0xFF444444), RoundedCornerShape(12.dp))
+                .border(1.dp, borderColor, CircleShape)
                 .pointerInput(Unit) {
                     detectDragGestures(
                         onDragStart = { offset ->
@@ -874,7 +1088,6 @@ fun ComposeColorPicker(
                 }
         )
 
-        // Hex Code Input & Preview Swatch
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -882,23 +1095,24 @@ fun ComposeColorPicker(
         ) {
             Box(
                 modifier = Modifier
-                    .size(44.dp)
-                    .clip(RoundedCornerShape(8.dp))
+                    .size(42.dp)
+                    .clip(CircleShape)
                     .background(Color(selectedColor))
-                    .border(2.dp, Color.White, RoundedCornerShape(8.dp))
+                    .border(2.dp, borderColor, CircleShape)
             )
 
             OutlinedTextField(
                 value = hexText,
                 onValueChange = { hexText = it },
-                label = { Text("Mã HEX (#AARRGGBB)", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                label = { Text("Mã HEX", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 singleLine = true,
+                shape = RoundedCornerShape(16.dp),
                 modifier = Modifier.weight(1f),
                 colors = OutlinedTextFieldDefaults.colors(
-                    focusedTextColor = Color.White,
-                    unfocusedTextColor = Color.White,
-                    focusedBorderColor = Color(0xFF00E5FF),
-                    unfocusedBorderColor = Color.DarkGray
+                    focusedTextColor = primaryColor,
+                    unfocusedTextColor = primaryColor,
+                    focusedBorderColor = OneUiAccent,
+                    unfocusedBorderColor = borderColor
                 )
             )
 
@@ -913,9 +1127,10 @@ fun ComposeColorPicker(
                         applyColor(chosenHue, newHsv[1], newHsv[2], a)
                     } catch (_: Exception) {}
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00897B))
+                shape = CircleShape,
+                colors = ButtonDefaults.buttonColors(containerColor = OneUiAccent)
             ) {
-                Text("Áp dụng", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("Áp dụng", color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }
@@ -926,22 +1141,98 @@ fun DesktopSettingsPage(
     settings: LauncherSettings,
     settingsRepository: SettingsRepository
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+    val displays = remember { DesktopWindowHelper.getDisplays(context) }
+
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             SettingsCard(title = "Bố cục Màn hình chính") {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(
-                        onClick = { scope.launch { settingsRepository.updateDesktopLayoutMode("grid") } },
-                        colors = ButtonDefaults.buttonColors(containerColor = if (settings.desktopLayoutMode == "grid") Color(0xFF00897B) else Color.DarkGray)
-                    ) {
-                        Text("Lưới (Grid)", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    listOf("grid" to "Lưới (Grid)", "freeform" to "Tự do (Freeform)").forEach { (mode, label) ->
+                        val selected = settings.desktopLayoutMode == mode
+                        Button(
+                            onClick = { scope.launch { settingsRepository.updateDesktopLayoutMode(mode) } },
+                            shape = CircleShape,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (selected) OneUiAccent else OneUiSoftButton,
+                                contentColor = if (selected) Color.White else OneUiTextPrimary
+                            )
+                        ) {
+                            Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
                     }
-                    Button(
-                        onClick = { scope.launch { settingsRepository.updateDesktopLayoutMode("freeform") } },
-                        colors = ButtonDefaults.buttonColors(containerColor = if (settings.desktopLayoutMode == "freeform") Color(0xFF00897B) else Color.DarkGray)
-                    ) {
-                        Text("Tự do (Freeform)", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+
+        item {
+            SettingsCard(title = "Chế độ mở ứng dụng (Open Android DeX)") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                        Text(
+                            "Mở ứng dụng dạng Cửa sổ nổi (Freeform)",
+                            color = OneUiTextPrimary,
+                            fontSize = 14.5.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            "Khởi chạy ứng dụng trong cửa sổ đổi kích thước không cần root (Android 10+ & Shizuku)",
+                            color = OneUiTextSecondary,
+                            fontSize = 12.sp
+                        )
+                    }
+                    Switch(
+                        checked = settings.launchInFreeform,
+                        onCheckedChange = { enabled ->
+                            scope.launch { settingsRepository.updateLaunchInFreeform(enabled) }
+                        },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = OneUiAccent,
+                            uncheckedThumbColor = Color.White,
+                            uncheckedTrackColor = Color(0xFFD0D3DA),
+                            uncheckedBorderColor = Color.Transparent
+                        )
+                    )
+                }
+            }
+        }
+
+        if (displays.isNotEmpty()) {
+            item {
+                SettingsCard(title = "Màn hình đầu ra mặc định") {
+                    displays.forEachIndexed { idx, disp ->
+                        val selected = disp.displayId == settings.targetDisplayId
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    scope.launch { settingsRepository.updateTargetDisplayId(disp.displayId) }
+                                }
+                                .padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column {
+                                Text(disp.name, color = OneUiTextPrimary, fontWeight = FontWeight.Medium)
+                                Text("ID ${disp.displayId} • ${disp.width}×${disp.height}", color = OneUiTextSecondary, fontSize = 12.sp)
+                            }
+                            RadioButton(
+                                selected = selected,
+                                onClick = {
+                                    scope.launch { settingsRepository.updateTargetDisplayId(disp.displayId) }
+                                },
+                                colors = RadioButtonDefaults.colors(selectedColor = OneUiAccent)
+                            )
+                        }
+                        if (idx < displays.lastIndex) {
+                            HorizontalDivider(color = OneUiDivider)
+                        }
                     }
                 }
             }
@@ -977,28 +1268,28 @@ fun WallpaperSettingsPage(
         }
     }
 
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        // Chế độ Đổi hình nền theo thời gian trong ngày (Tính năng số 7)
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
-            SettingsCard(title = "Chế độ Hình nền Động thông minh") {
+            SettingsCard(title = "Hình nền Động theo giờ") {
                 val isDynamic = settings.desktopWallpaperType == "dynamic_time"
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
                         Text(
                             "Tự động đổi theo giờ trong ngày",
-                            color = Color.White,
-                            fontWeight = FontWeight.SemiBold,
+                            color = OneUiTextPrimary,
+                            fontSize = 14.5.sp,
+                            fontWeight = FontWeight.Medium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
                             "Bình minh (Sáng) • Biển ngọc (Trưa) • Hoàng hôn (Chiều) • Cyber (Đêm)",
-                            color = Color.LightGray,
-                            fontSize = 11.sp
+                            color = OneUiTextSecondary,
+                            fontSize = 12.sp
                         )
                     }
                     Switch(
@@ -1011,13 +1302,19 @@ fun WallpaperSettingsPage(
                                     settingsRepository.updateDesktopWallpaper(DeXWallpaperPreset.NEBULA_PURPLE.id, "preset")
                                 }
                             }
-                        }
+                        },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = OneUiAccent,
+                            uncheckedThumbColor = Color.White,
+                            uncheckedTrackColor = Color(0xFFD0D3DA),
+                            uncheckedBorderColor = Color.Transparent
+                        )
                     )
                 }
             }
         }
 
-        // Bộ sưu tập Hình nền Preset DeX Galaxy
         item {
             SettingsCard(title = "Bộ sưu tập Hình nền DeX Preset") {
                 LazyRow(
@@ -1028,19 +1325,19 @@ fun WallpaperSettingsPage(
                         val isSelected = settings.desktopWallpaperType == "preset" && settings.desktopWallpaperUri == preset.id
                         Card(
                             modifier = Modifier
-                                .width(130.dp)
-                                .height(90.dp)
+                                .width(126.dp)
+                                .height(88.dp)
                                 .border(
-                                    if (isSelected) 2.dp else 1.dp,
-                                    if (isSelected) Color(0xFF00E5FF) else Color(0x33FFFFFF),
-                                    RoundedCornerShape(12.dp)
+                                    width = if (isSelected) 2.5.dp else 1.dp,
+                                    color = if (isSelected) OneUiAccent else OneUiDivider,
+                                    shape = RoundedCornerShape(18.dp)
                                 )
                                 .clickable {
                                     scope.launch {
                                         settingsRepository.updateDesktopWallpaper(preset.id, "preset")
                                     }
                                 },
-                            shape = RoundedCornerShape(12.dp)
+                            shape = RoundedCornerShape(18.dp)
                         ) {
                             Box(modifier = Modifier.fillMaxSize()) {
                                 Canvas(modifier = Modifier.fillMaxSize()) {
@@ -1053,13 +1350,13 @@ fun WallpaperSettingsPage(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .align(Alignment.BottomCenter)
-                                        .background(Color(0xAA000000))
+                                        .background(Color(0x99000000))
                                         .padding(4.dp)
                                 ) {
                                     Text(
                                         text = preset.title,
                                         color = Color.White,
-                                        fontSize = 10.sp,
+                                        fontSize = 10.5.sp,
                                         maxLines = 1,
                                         textAlign = TextAlign.Center,
                                         modifier = Modifier.fillMaxWidth(),
@@ -1073,56 +1370,72 @@ fun WallpaperSettingsPage(
             }
         }
 
-        // Tùy chọn Hình nền riêng cho Màn hình chính
         item {
-            SettingsCard(title = "Hình nền Tùy chỉnh Desktop (Ảnh / Video lặp lại)") {
+            SettingsCard(title = "Hình nền Tùy chỉnh Desktop (Ảnh / Video)") {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
                         onClick = { desktopWallpaperLauncher.launch(arrayOf("image/*", "video/*")) },
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00BFA5))
+                        shape = CircleShape,
+                        colors = ButtonDefaults.buttonColors(containerColor = OneUiAccent)
                     ) {
                         Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Chọn Ảnh / Video Desktop", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("Chọn Ảnh / Video", color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    OutlinedButton(onClick = { scope.launch { settingsRepository.updateDesktopWallpaper(DeXWallpaperPreset.NEBULA_PURPLE.id, "preset") } }) {
-                        Text("Khôi phục mặc định", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    OutlinedButton(
+                        onClick = { scope.launch { settingsRepository.updateDesktopWallpaper(DeXWallpaperPreset.NEBULA_PURPLE.id, "preset") } },
+                        shape = CircleShape,
+                        border = BorderStroke(1.dp, Color(0xFFD0D3DA))
+                    ) {
+                        Text("Mặc định", color = OneUiTextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
                 if (settings.desktopWallpaperType == "video") {
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text("Đang dùng hình nền video lặp lại liên tục (ExoPlayer Loop)", color = Color(0xFF00FF88), fontSize = 11.sp)
+                    Text("Đang dùng hình nền video lặp lại liên tục", color = OneUiAccent, fontSize = 12.sp)
                 }
             }
         }
 
-        // Tùy chọn Hình nền riêng cho Màn hình chờ
         item {
             SettingsCard(title = "Hình nền Màn hình chờ (Standby)") {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
                         onClick = { standbyWallpaperLauncher.launch(arrayOf("image/*", "video/*")) },
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF7C4DFF))
+                        shape = CircleShape,
+                        colors = ButtonDefaults.buttonColors(containerColor = OneUiAccent)
                     ) {
                         Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Chọn Ảnh / Video Standby", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("Chọn Ảnh / Video", color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    OutlinedButton(onClick = { scope.launch { settingsRepository.updateStandbyWallpaper("", "preset") } }) {
-                        Text("Mặc định", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    OutlinedButton(
+                        onClick = { scope.launch { settingsRepository.updateStandbyWallpaper("", "preset") } },
+                        shape = CircleShape,
+                        border = BorderStroke(1.dp, Color(0xFFD0D3DA))
+                    ) {
+                        Text("Mặc định", color = OneUiTextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
         }
 
-        // Hiệu ứng nền
         item {
-            SettingsCard(title = "Hiệu ứng nền (Làm tối & Làm mờ Blur)") {
-                Text("Độ tối nền (${(settings.wallpaperDim * 100).toInt()}%)", color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Slider(value = settings.wallpaperDim, onValueChange = { scope.launch { settingsRepository.updateWallpaperDim(it) } }, valueRange = 0f..0.6f)
+            SettingsCard(title = "Hiệu ứng nền (Làm tối & Blur)") {
+                Text("Độ tối nền (${(settings.wallpaperDim * 100).toInt()}%)", color = OneUiTextPrimary, fontSize = 14.sp)
+                Slider(
+                    value = settings.wallpaperDim,
+                    onValueChange = { scope.launch { settingsRepository.updateWallpaperDim(it) } },
+                    valueRange = 0f..0.6f,
+                    colors = oneUiSliderColors()
+                )
 
-                Text("Độ mờ Blur nền (${settings.wallpaperBlur.toInt()}dp)", color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Slider(value = settings.wallpaperBlur, onValueChange = { scope.launch { settingsRepository.updateWallpaperBlur(it) } }, valueRange = 0f..25f)
+                Text("Độ mờ Blur nền (${settings.wallpaperBlur.toInt()}dp)", color = OneUiTextPrimary, fontSize = 14.sp)
+                Slider(
+                    value = settings.wallpaperBlur,
+                    onValueChange = { scope.launch { settingsRepository.updateWallpaperBlur(it) } },
+                    valueRange = 0f..25f,
+                    colors = oneUiSliderColors()
+                )
             }
         }
     }
@@ -1134,18 +1447,11 @@ fun TaskbarSettingsPage(
     settingsRepository: SettingsRepository
 ) {
     val scope = rememberCoroutineScope()
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             SettingsCard(title = "Tác vụ & Taskbar") {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("Tự động ẩn Thanh tác vụ", color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Switch(checked = settings.taskbarAutoHide, onCheckedChange = {
-                        scope.launch { settingsRepository.updateTaskbarAutoHide(it) }
-                    })
+                OneUiSwitchSettingRow("Tự động ẩn Thanh tác vụ", settings.taskbarAutoHide) {
+                    scope.launch { settingsRepository.updateTaskbarAutoHide(it) }
                 }
             }
         }
@@ -1158,37 +1464,38 @@ fun IconsSettingsPage(
     settingsRepository: SettingsRepository
 ) {
     val scope = rememberCoroutineScope()
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
-            SettingsCard(title = "Bố cục Màn hình chính (Desktop)") {
-                Text("Chế độ bố cục:", color = Color.LightGray, fontSize = 13.sp)
+            SettingsCard(title = "Bố cục Màn hình chính") {
+                Text("Chế độ bố cục:", color = OneUiTextSecondary, fontSize = 13.sp)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    FilterChip(
-                        selected = settings.desktopLayoutMode != "freeform",
-                        onClick = {
-                            scope.launch { settingsRepository.updateDesktopLayoutMode("grid") }
-                        },
-                        label = { Text("Lưới chia ô (Grid)", fontSize = 12.sp) },
-                        modifier = Modifier.weight(1f)
-                    )
-                    FilterChip(
-                        selected = settings.desktopLayoutMode == "freeform",
-                        onClick = {
-                            scope.launch { settingsRepository.updateDesktopLayoutMode("freeform") }
-                        },
-                        label = { Text("Tự do (Freeform)", fontSize = 12.sp) },
-                        modifier = Modifier.weight(1f)
-                    )
+                    listOf("grid" to "Lưới chia ô", "freeform" to "Tự do (Freeform)").forEach { (key, label) ->
+                        val selected = if (key == "freeform") settings.desktopLayoutMode == "freeform" else settings.desktopLayoutMode != "freeform"
+                        Surface(
+                            onClick = { scope.launch { settingsRepository.updateDesktopLayoutMode(key) } },
+                            shape = CircleShape,
+                            color = if (selected) OneUiAccent else OneUiSoftButton,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(
+                                text = label,
+                                color = if (selected) Color.White else OneUiTextPrimary,
+                                fontSize = 13.sp,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.padding(vertical = 10.dp)
+                            )
+                        }
+                    }
                 }
-                Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = if (settings.desktopLayoutMode == "freeform") 
-                        "Chế độ tự do cho phép kéo thả biểu tượng đặt ở bất kỳ tọa độ nào trên toàn màn hình."
-                        else "Chế độ lưới chia đều các ô trên dưới trái phải, tự động gióng hàng ngay ngắn.",
-                    color = Color.Gray,
+                    text = if (settings.desktopLayoutMode == "freeform")
+                        "Chế độ tự do cho phép kéo thả biểu tượng đặt ở bất kỳ vị trí nào trên toàn màn hình."
+                    else "Chế độ lưới chia đều các ô, tự động gióng hàng ngay ngắn.",
+                    color = OneUiTextSecondary,
                     fontSize = 12.sp
                 )
             }
@@ -1196,53 +1503,44 @@ fun IconsSettingsPage(
 
         item {
             SettingsCard(title = "Kích thước & Kiểu dáng Icon") {
-                Text("Kích thước Icon (${settings.iconSize}dp)", color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("Kích thước Icon (${settings.iconSize}dp)", color = OneUiTextPrimary, fontSize = 14.sp)
                 Slider(
                     value = settings.iconSize.toFloat(),
                     onValueChange = {
                         scope.launch { settingsRepository.updateIconSettings(it.toInt(), settings.iconLabelSize, settings.iconCornerRadius, settings.showLabels, settings.showShadow) }
                     },
-                    valueRange = 40f..112f
+                    valueRange = 40f..112f,
+                    colors = oneUiSliderColors()
                 )
 
-                Text("Kích thước chữ nhãn (${settings.iconLabelSize}sp)", color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("Kích thước chữ nhãn (${settings.iconLabelSize}sp)", color = OneUiTextPrimary, fontSize = 14.sp)
                 Slider(
                     value = settings.iconLabelSize.toFloat(),
                     onValueChange = {
                         scope.launch { settingsRepository.updateIconSettings(settings.iconSize, it.toInt(), settings.iconCornerRadius, settings.showLabels, settings.showShadow) }
                     },
-                    valueRange = 10f..18f
+                    valueRange = 10f..18f,
+                    colors = oneUiSliderColors()
                 )
 
-                Text("Độ bo góc Icon (${settings.iconCornerRadius}dp)", color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("Độ bo góc Icon (${settings.iconCornerRadius}dp)", color = OneUiTextPrimary, fontSize = 14.sp)
                 Slider(
                     value = settings.iconCornerRadius.toFloat(),
                     onValueChange = {
                         scope.launch { settingsRepository.updateIconSettings(settings.iconSize, settings.iconLabelSize, it.toInt(), settings.showLabels, settings.showShadow) }
                     },
-                    valueRange = 0f..28f
+                    valueRange = 0f..28f,
+                    colors = oneUiSliderColors()
                 )
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("Hiển thị nhãn ứng dụng", color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Switch(checked = settings.showLabels, onCheckedChange = {
-                        scope.launch { settingsRepository.updateIconSettings(settings.iconSize, settings.iconLabelSize, settings.iconCornerRadius, it, settings.showShadow) }
-                    })
+                HorizontalDivider(color = OneUiDivider)
+
+                OneUiSwitchSettingRow("Hiển thị nhãn ứng dụng", settings.showLabels) {
+                    scope.launch { settingsRepository.updateIconSettings(settings.iconSize, settings.iconLabelSize, settings.iconCornerRadius, it, settings.showShadow) }
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("Bóng đổ chữ nhãn (Shadow)", color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Switch(checked = settings.showShadow, onCheckedChange = {
-                        scope.launch { settingsRepository.updateIconSettings(settings.iconSize, settings.iconLabelSize, settings.iconCornerRadius, settings.showLabels, it) }
-                    })
+                OneUiSwitchSettingRow("Bóng đổ chữ nhãn (Shadow)", settings.showShadow) {
+                    scope.launch { settingsRepository.updateIconSettings(settings.iconSize, settings.iconLabelSize, settings.iconCornerRadius, settings.showLabels, it) }
                 }
             }
         }
@@ -1271,29 +1569,49 @@ fun TypographySettingsPage(
                 fontPath = destFile.absolutePath
                 fontName = destFile.name
                 scope.launch {
-                    settingsRepository.updateClockCustomization(fontName, fontPath, settings.clockColor, settings.clockScale, settings.clockOffsetX, settings.clockOffsetY, settings.clockOpacity, settings.clockBlur, settings.clockWeight, settings.clockLetterSpacing, settings.clockShadow, settings.clockIs24H, settings.clockShowDate, settings.clockShowSwipeUp, settings.clockAlignment)
+                    settingsRepository.updateClockCustomization(
+                        fontName, fontPath, settings.clockColor, settings.clockScale,
+                        settings.clockOffsetX, settings.clockOffsetY, settings.clockOpacity,
+                        settings.clockBlur, settings.clockWeight, settings.clockLetterSpacing,
+                        settings.clockShadow, settings.clockIs24H, settings.clockShowDate,
+                        settings.clockShowSwipeUp, settings.clockAlignment, settings.clockStyle, settings.clockColorMode
+                    )
                 }
             } catch (_: Exception) {}
         }
     }
 
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             SettingsCard(title = "Phông chữ đồng hồ tùy chỉnh") {
-                Text("Font hiện tại: $fontName", color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("Font hiện tại: $fontName", color = OneUiTextPrimary, fontSize = 14.5.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = { fontPickerLauncher.launch(arrayOf("font/ttf", "font/otf", "*/*")) }) {
-                        Text("Nhập font .ttf / .otf", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Button(
+                        onClick = { fontPickerLauncher.launch(arrayOf("font/ttf", "font/otf", "*/*")) },
+                        shape = CircleShape,
+                        colors = ButtonDefaults.buttonColors(containerColor = OneUiAccent)
+                    ) {
+                        Text("Nhập font .ttf / .otf", color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     if (fontPath.isNotEmpty()) {
-                        OutlinedButton(onClick = {
-                            fontPath = ""
-                            fontName = "Default"
-                            scope.launch {
-                                settingsRepository.updateClockCustomization(fontName, fontPath, settings.clockColor, settings.clockScale, settings.clockOffsetX, settings.clockOffsetY, settings.clockOpacity, settings.clockBlur, settings.clockWeight, settings.clockLetterSpacing, settings.clockShadow, settings.clockIs24H, settings.clockShowDate, settings.clockShowSwipeUp, settings.clockAlignment)
-                            }
-                        }) {
-                            Text("Xóa font tùy chỉnh", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        OutlinedButton(
+                            onClick = {
+                                fontPath = ""
+                                fontName = "Default"
+                                scope.launch {
+                                    settingsRepository.updateClockCustomization(
+                                        fontName, fontPath, settings.clockColor, settings.clockScale,
+                                        settings.clockOffsetX, settings.clockOffsetY, settings.clockOpacity,
+                                        settings.clockBlur, settings.clockWeight, settings.clockLetterSpacing,
+                                        settings.clockShadow, settings.clockIs24H, settings.clockShowDate,
+                                        settings.clockShowSwipeUp, settings.clockAlignment, settings.clockStyle, settings.clockColorMode
+                                    )
+                                }
+                            },
+                            shape = CircleShape,
+                            border = BorderStroke(1.dp, Color(0xFFD0D3DA))
+                        ) {
+                            Text("Xóa font tùy chỉnh", color = OneUiTextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
@@ -1308,18 +1626,11 @@ fun AnimationsSettingsPage(
     settingsRepository: SettingsRepository
 ) {
     val scope = rememberCoroutineScope()
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
-            SettingsCard(title = "Hiệu ứng & Fullscreen") {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("Fullscreen Ngang (Ẩn Status/Nav Bar)", color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Switch(checked = settings.fullscreenEnabled, onCheckedChange = {
-                        scope.launch { settingsRepository.updateFullscreenEnabled(it) }
-                    })
+            SettingsCard(title = "Hiệu ứng & Toàn màn hình") {
+                OneUiSwitchSettingRow("Fullscreen Ngang (Ẩn Status/Nav Bar)", settings.fullscreenEnabled) {
+                    scope.launch { settingsRepository.updateFullscreenEnabled(it) }
                 }
             }
         }
@@ -1331,14 +1642,50 @@ fun HiddenAppsSettingsPage(
     settings: LauncherSettings,
     settingsRepository: SettingsRepository
 ) {
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    val appRepository = DeXApplication.instance.appRepository
+    val hiddenPackages by appRepository.hiddenPackages.collectAsState()
+    val installedApps by appRepository.installedApps.collectAsState()
+    val scope = rememberCoroutineScope()
+
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
-            SettingsCard(title = "Danh sách ứng dụng đã ẩn") {
-                if (settings.hiddenApps.isEmpty()) {
-                    Text("Không có ứng dụng nào bị ẩn.", color = Color.Gray, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            SettingsCard(title = "Danh sách ứng dụng đã ẩn (${hiddenPackages.size})") {
+                if (hiddenPackages.isEmpty()) {
+                    Text("Không có ứng dụng nào bị ẩn.", color = OneUiTextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 } else {
-                    settings.hiddenApps.forEach { pkg ->
-                        Text(pkg, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    hiddenPackages.forEachIndexed { idx, pkg ->
+                        val label = installedApps.find { it.packageName == pkg }?.label ?: pkg
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 6.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text(label, color = OneUiTextPrimary, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(pkg, color = OneUiTextSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            Surface(
+                                onClick = {
+                                    appRepository.unhideApp(pkg)
+                                    scope.launch { appRepository.refreshApps() }
+                                },
+                                shape = CircleShape,
+                                color = OneUiSoftButton
+                            ) {
+                                Text(
+                                    text = "Hiện lại",
+                                    color = OneUiTextPrimary,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                                )
+                            }
+                        }
+                        if (idx < hiddenPackages.size - 1) {
+                            HorizontalDivider(color = OneUiDivider)
+                        }
                     }
                 }
             }
@@ -1348,17 +1695,102 @@ fun HiddenAppsSettingsPage(
 
 @Composable
 fun ShizukuSettingsPage() {
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val shizukuManager = DeXApplication.instance.shizukuManager
+    val status by shizukuManager.status.collectAsState()
+    var freeformEnableResult by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(Unit) {
+        shizukuManager.checkStatus()
+    }
+
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
-            SettingsCard(title = "Trạng thái Shizuku (BETA)") {
+            SettingsCard(title = "Trạng thái Shizuku (Không cần Root)") {
+                val (statusLabel, statusColor) = when (val s = status) {
+                    is ShizukuStatus.Connected -> "Đã kết nối Shizuku (UID ${s.uid}${if (s.isRoot) " • Root" else " • ADB Shell"})" to Color(0xFF16A34A)
+                    is ShizukuStatus.PermissionNeeded -> "Shizuku đang chạy — Cần cấp quyền cho DeX Launcher" to Color(0xFFD97706)
+                    is ShizukuStatus.NotRunning -> "Đã cài Shizuku nhưng dịch vụ chưa chạy" to Color(0xFFEA580C)
+                    is ShizukuStatus.NotInstalled -> "Chưa cài đặt ứng dụng Shizuku" to Color(0xFFDC2626)
+                }
+
+                Text(text = statusLabel, color = statusColor, fontWeight = FontWeight.SemiBold, fontSize = 14.5.sp)
                 Text(
-                    text = "Shizuku cho phép khởi chạy ứng dụng dạng cửa sổ nổi freeform chuẩn xác mà không cần root.",
-                    color = Color.LightGray,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
+                    text = "Shizuku giúp mở cửa sổ Freeform chuẩn xác hơn, buộc dừng ứng dụng nền, chụp màn hình và bật hỗ trợ đa cửa sổ toàn hệ thống.",
+                    color = OneUiTextSecondary,
+                    fontSize = 12.5.sp
                 )
-                Button(onClick = {}) {
-                    Text("Cài đặt / Kiểm tra Shizuku", maxLines = 1, overflow = TextOverflow.Ellipsis)
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = { shizukuManager.checkStatus() },
+                        shape = CircleShape,
+                        colors = ButtonDefaults.buttonColors(containerColor = OneUiAccent)
+                    ) {
+                        Text("Kiểm tra lại", color = Color.White, maxLines = 1)
+                    }
+
+                    when (status) {
+                        is ShizukuStatus.PermissionNeeded -> {
+                            Button(
+                                onClick = {
+                                    (context as? Activity)?.let { act ->
+                                        shizukuManager.requestPermission(act)
+                                    }
+                                },
+                                shape = CircleShape,
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF16A34A))
+                            ) {
+                                Text("Cấp quyền Shizuku", color = Color.White, maxLines = 1)
+                            }
+                        }
+                        is ShizukuStatus.NotRunning, is ShizukuStatus.NotInstalled -> {
+                            OutlinedButton(
+                                onClick = { shizukuManager.openShizukuApp() },
+                                shape = CircleShape,
+                                border = BorderStroke(1.dp, Color(0xFFD0D3DA))
+                            ) {
+                                Text(
+                                    if (status is ShizukuStatus.NotInstalled) "Tải Shizuku" else "Mở Shizuku",
+                                    color = OneUiTextPrimary,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                        is ShizukuStatus.Connected -> {}
+                    }
+                }
+
+                if (status is ShizukuStatus.Connected) {
+                    HorizontalDivider(color = OneUiDivider)
+                    Button(
+                        onClick = {
+                            scope.launch {
+                                val ok = DesktopWindowHelper.enableSystemFreeformViaShizuku(shizukuManager)
+                                freeformEnableResult = if (ok) {
+                                    "Đã bật enable_freeform_support & force_resizable_activities thành công!"
+                                } else {
+                                    "Không thể ghi cấu hình hệ thống."
+                                }
+                                Toast.makeText(context, freeformEnableResult, Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        shape = CircleShape,
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.buttonColors(containerColor = OneUiAccent)
+                    ) {
+                        Icon(Icons.Default.Window, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Bật hỗ trợ cửa sổ Freeform toàn hệ thống", color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+
+                    if (freeformEnableResult != null) {
+                        Text(freeformEnableResult!!, color = Color(0xFF16A34A), fontSize = 12.sp)
+                    }
                 }
             }
         }
@@ -1371,31 +1803,50 @@ fun PermissionsSettingsPage() {
     val clipboardManager = LocalClipboardManager.current
     val adbCommand = "adb shell pm grant com.example.dexlauncher android.permission.WRITE_SECURE_SETTINGS"
 
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             SettingsCard(title = "Quyền hệ thống & ADB") {
-                Button(onClick = {
-                    try { context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) } catch (_: Exception) {}
-                }) {
-                    Text("Cấp quyền Usage Access", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Button(
+                    onClick = {
+                        try { context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) } catch (_: Exception) {}
+                    },
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(containerColor = OneUiAccent)
+                ) {
+                    Text("Cấp quyền Usage Access", color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
 
-                Spacer(modifier = Modifier.height(8.dp))
-
-                Text("Lệnh ADB cấp quyền bảo mật:", color = Color.LightGray, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("Lệnh ADB cấp quyền bảo mật:", color = OneUiTextSecondary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(8.dp),
-                    color = Color.Black
+                    shape = RoundedCornerShape(16.dp),
+                    color = Color(0xFFF2F3F7)
                 ) {
                     Row(
                         modifier = Modifier.padding(12.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(adbCommand, color = Color.Green, fontSize = 12.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Button(onClick = { clipboardManager.setText(AnnotatedString(adbCommand)) }) {
-                            Text("Sao chép", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            text = adbCommand,
+                            color = Color(0xFF1E293B),
+                            fontSize = 12.sp,
+                            modifier = Modifier.weight(1f).padding(end = 8.dp),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Surface(
+                            onClick = { clipboardManager.setText(AnnotatedString(adbCommand)) },
+                            shape = CircleShape,
+                            color = OneUiAccent
+                        ) {
+                            Text(
+                                text = "Sao chép",
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                            )
                         }
                     }
                 }
@@ -1406,12 +1857,12 @@ fun PermissionsSettingsPage() {
 
 @Composable
 fun AboutSettingsPage() {
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             SettingsCard(title = "Thông tin phiên bản") {
-                Text("DeX Launcher Pro", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("Phiên bản: 2.0.0 (Android 10+ Optimized)", color = Color.Gray, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("Giao diện Samsung DeX & One UI kết hợp hoàn hảo.", color = Color.LightGray, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("DeX Launcher Pro", color = OneUiTextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("Phiên bản: 2.0.0 (Android 10+ Optimized)", color = OneUiTextSecondary, fontSize = 13.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("Giao diện Samsung DeX & One UI hiện đại.", color = OneUiTextSecondary, fontSize = 13.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }

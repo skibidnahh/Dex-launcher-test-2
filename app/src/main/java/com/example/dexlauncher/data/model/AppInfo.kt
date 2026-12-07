@@ -10,5 +10,7 @@ data class AppInfo(
     val isPinnedToDesktop: Boolean = false,
     val isPinnedToTaskbar: Boolean = false,
     val isRunning: Boolean = false,
-    val launchCount: Int = 0
+    val launchCount: Int = 0,
+    val isSystemApp: Boolean = false,
+    val category: Int = -1
 )

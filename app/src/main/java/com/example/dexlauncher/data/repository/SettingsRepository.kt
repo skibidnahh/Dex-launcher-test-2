@@ -46,6 +46,8 @@ class SettingsRepository(private val context: Context) {
         val TASKBAR_AUTO_HIDE = booleanPreferencesKey("taskbar_auto_hide")
         val ANIMATION_SPEED = floatPreferencesKey("animation_speed")
         val HIDDEN_APPS = stringSetPreferencesKey("hidden_apps")
+        val LAUNCH_IN_FREEFORM = booleanPreferencesKey("launch_in_freeform")
+        val TARGET_DISPLAY_ID = intPreferencesKey("target_display_id")
     }
 
     val settingsFlow: Flow<LauncherSettings> = context.dataStore.data
@@ -83,7 +85,9 @@ class SettingsRepository(private val context: Context) {
                 animationSpeed = prefs[PreferencesKeys.ANIMATION_SPEED] ?: 1.0f,
                 hiddenApps = prefs[PreferencesKeys.HIDDEN_APPS] ?: emptySet(),
                 clockStyle = prefs[PreferencesKeys.CLOCK_STYLE] ?: "standard",
-                clockColorMode = prefs[PreferencesKeys.CLOCK_COLOR_MODE] ?: "solid"
+                clockColorMode = prefs[PreferencesKeys.CLOCK_COLOR_MODE] ?: "solid",
+                launchInFreeform = prefs[PreferencesKeys.LAUNCH_IN_FREEFORM] ?: true,
+                targetDisplayId = prefs[PreferencesKeys.TARGET_DISPLAY_ID] ?: 0
             )
         }
 
@@ -183,6 +187,14 @@ class SettingsRepository(private val context: Context) {
         }
     }
 
+    suspend fun updateLaunchInFreeform(enabled: Boolean) {
+        context.dataStore.edit { it[PreferencesKeys.LAUNCH_IN_FREEFORM] = enabled }
+    }
+
+    suspend fun updateTargetDisplayId(displayId: Int) {
+        context.dataStore.edit { it[PreferencesKeys.TARGET_DISPLAY_ID] = displayId }
+    }
+
     suspend fun resetToDefaults() {
         context.dataStore.edit { it.clear() }
     }
@@ -221,5 +233,7 @@ data class LauncherSettings(
     val animationSpeed: Float,
     val hiddenApps: Set<String>,
     val clockStyle: String = "standard",
-    val clockColorMode: String = "solid"
+    val clockColorMode: String = "solid",
+    val launchInFreeform: Boolean = true,
+    val targetDisplayId: Int = 0
 )

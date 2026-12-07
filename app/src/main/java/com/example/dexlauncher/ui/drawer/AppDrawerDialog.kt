@@ -15,29 +15,35 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.PushPin
-import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -45,7 +51,16 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.example.dexlauncher.data.model.AppInfo
 import com.example.dexlauncher.data.repository.AppRepository
+import com.example.dexlauncher.util.DesktopLaunchMode
+import com.example.dexlauncher.util.DesktopWindowHelper
 import kotlinx.coroutines.launch
+
+private enum class DrawerFilter(val title: String) {
+    ALL("Tất cả"),
+    PINNED("Đã ghim"),
+    USER("Ứng dụng"),
+    SYSTEM("Hệ thống")
+}
 
 @Composable
 fun AppDrawerOverlay(
@@ -55,7 +70,11 @@ fun AppDrawerOverlay(
     onStartDragIcon: (AppInfo, Offset) -> Unit = { _, _ -> },
     onLaunchApp: (String) -> Unit = {},
     onDragIconMove: (Offset) -> Unit = {},
-    onDragIconEnd: () -> Unit = {}
+    onDragIconEnd: () -> Unit = {},
+    isFreeformLaunchMode: Boolean = true,
+    onOpenSettings: () -> Unit = {},
+    onToggleStandby: () -> Unit = {},
+    onLaunchAppWithMode: ((String, DesktopLaunchMode) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -65,6 +84,7 @@ fun AppDrawerOverlay(
     val pinnedTaskbarApps by appRepository.pinnedTaskbarApps.collectAsState()
 
     var searchQuery by remember { mutableStateOf("") }
+    var activeFilter by remember { mutableStateOf(DrawerFilter.ALL) }
     val scope = rememberCoroutineScope()
 
     var contextMenuApp by remember { mutableStateOf<AppInfo?>(null) }
@@ -74,10 +94,20 @@ fun AppDrawerOverlay(
     var dragVelocityX by remember { mutableFloatStateOf(0f) }
     val itemCoords = remember { mutableStateMapOf<String, Offset>() }
 
-    val filteredApps = remember(installedApps, hiddenPackages, searchQuery) {
+    val filteredApps = remember(installedApps, hiddenPackages, searchQuery, activeFilter, pinnedDesktopApps, pinnedTaskbarApps) {
+        val pinnedSet = (pinnedDesktopApps.map { it.packageName } + pinnedTaskbarApps.map { it.packageName }).toSet()
         installedApps.filter { app ->
-            !hiddenPackages.contains(app.packageName) &&
-            (searchQuery.isBlank() || app.label.contains(searchQuery, ignoreCase = true))
+            if (hiddenPackages.contains(app.packageName)) return@filter false
+            val matchesQuery = searchQuery.isBlank() ||
+                app.label.contains(searchQuery, ignoreCase = true) ||
+                app.packageName.contains(searchQuery, ignoreCase = true)
+            if (!matchesQuery) return@filter false
+            when (activeFilter) {
+                DrawerFilter.ALL -> true
+                DrawerFilter.PINNED -> pinnedSet.contains(app.packageName)
+                DrawerFilter.USER -> !app.isSystemApp
+                DrawerFilter.SYSTEM -> app.isSystemApp
+            }
         }
     }
 
@@ -85,12 +115,10 @@ fun AppDrawerOverlay(
     val screenWidthPx = context.resources.displayMetrics.widthPixels.toFloat()
     val taskbarHeightPx = with(density) { 64.dp.toPx() }
 
-    // Kiểm tra xem vị trí ngón tay đang nằm trên thanh tác vụ (Taskbar) hay không
     val isOverTaskbar = remember(dragPosition, screenHeightPx, taskbarHeightPx) {
         dragPosition.y >= (screenHeightPx - taskbarHeightPx)
     }
 
-    // Kích thước ô lưới mô phỏng trên màn hình chính
     val cellWidthPx = with(density) { 96.dp.toPx() }
     val cellHeightPx = with(density) { 104.dp.toPx() }
     val padXPx = with(density) { 16.dp.toPx() }
@@ -103,7 +131,6 @@ fun AppDrawerOverlay(
         ((screenHeightPx - taskbarHeightPx - padYPx * 2) / cellHeightPx).toInt().coerceAtLeast(1)
     }
 
-    // Tính ô lưới mà ngón tay đang trỏ tới trên màn hình chính
     val targetCell = remember(dragPosition, cols, rows, padXPx, padYPx, cellWidthPx, cellHeightPx, isOverTaskbar) {
         if (isOverTaskbar || dragPosition == Offset.Zero) null
         else {
@@ -113,9 +140,8 @@ fun AppDrawerOverlay(
         }
     }
 
-    // Xác định xem ngón tay đã kéo ra khỏi ngăn chứa App Drawer chưa
-    val drawerWidthPx = with(density) { 480.dp.toPx() }
-    val drawerHeightPx = with(density) { 600.dp.toPx() }
+    val drawerWidthPx = with(density) { 520.dp.toPx() }
+    val drawerHeightPx = with(density) { 620.dp.toPx() }
     val isDraggingOutside = remember(dragPosition, draggingApp) {
         if (draggingApp == null) false
         else dragPosition.x > (drawerWidthPx + 30f) || dragPosition.y < (screenHeightPx - drawerHeightPx - 50f)
@@ -163,9 +189,8 @@ fun AppDrawerOverlay(
                 },
             contentAlignment = Alignment.BottomStart
         ) {
-            // Khi đang kéo ra ngoài màn hình chính: hiển thị lưới ô đứt nét & ô định vị (Indicator)
+            // Hiển thị lưới ô đứt nét & ô định vị khi kéo từ Drawer ra Desktop
             if (draggingApp != null && isDraggingOutside && !isOverTaskbar) {
-                // 1. Lưới ô mờ đứt nét trên desktop
                 Box(modifier = Modifier.fillMaxSize()) {
                     for (c in 0 until cols) {
                         for (r in 0 until rows) {
@@ -187,7 +212,6 @@ fun AppDrawerOverlay(
                         }
                     }
 
-                    // 2. Ô định vị mục tiêu (Indicator)
                     if (targetCell != null) {
                         val indX = padXPx + targetCell.first * cellWidthPx + with(density) { 4.dp.toPx() }
                         val indY = padYPx + targetCell.second * cellHeightPx + with(density) { 4.dp.toPx() }
@@ -202,17 +226,20 @@ fun AppDrawerOverlay(
                 }
             }
 
-            // Giao diện khung Ngăn kéo ứng dụng (App Drawer)
+            // Start Menu / Ngăn kéo ứng dụng phong cách Open Android DeX
             Surface(
                 modifier = Modifier
                     .padding(start = 16.dp, bottom = 64.dp)
-                    .width(480.dp)
-                    .height(600.dp)
+                    .widthIn(max = 520.dp)
+                    .fillMaxWidth(0.92f)
+                    .heightIn(max = 620.dp)
+                    .fillMaxHeight(0.78f)
                     .graphicsLayer {
                         alpha = animatedDrawerAlpha
                     }
-                    .clip(RoundedCornerShape(20.dp)),
-                color = Color(0xF21C2230),
+                    .clip(RoundedCornerShape(22.dp))
+                    .clickable(enabled = true, onClick = {}),
+                color = Color(0xF2171D2B),
                 tonalElevation = 16.dp,
                 border = BorderStroke(1.dp, Color(0x33FFFFFF))
             ) {
@@ -221,13 +248,38 @@ fun AppDrawerOverlay(
                         .fillMaxSize()
                         .padding(16.dp)
                 ) {
+                    // Thanh tìm kiếm hỗ trợ Enter để mở nhanh ứng dụng đầu tiên
                     OutlinedTextField(
                         value = searchQuery,
                         onValueChange = { searchQuery = it },
                         modifier = Modifier.fillMaxWidth(),
-                        placeholder = { Text("Tìm kiếm ứng dụng...", color = Color.Gray, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        placeholder = {
+                            Text(
+                                "Tìm ứng dụng (Enter để mở nhanh)...",
+                                color = Color.Gray,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
                         leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = Color(0xFF00E5FF)) },
+                        trailingIcon = {
+                            if (searchQuery.isNotEmpty()) {
+                                IconButton(onClick = { searchQuery = "" }) {
+                                    Icon(Icons.Default.Clear, contentDescription = "Xóa tìm kiếm", tint = Color.LightGray)
+                                }
+                            }
+                        },
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(
+                            onSearch = {
+                                val firstApp = filteredApps.firstOrNull()
+                                if (firstApp != null) {
+                                    onDismiss()
+                                    onLaunchApp(firstApp.packageName)
+                                }
+                            }
+                        ),
                         shape = RoundedCornerShape(20.dp),
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedTextColor = Color.White,
@@ -239,152 +291,228 @@ fun AppDrawerOverlay(
                         )
                     )
 
-                    Spacer(modifier = Modifier.height(12.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
 
-                    LazyVerticalGrid(
-                        columns = GridCells.Fixed(4),
-                        modifier = Modifier.weight(1f),
+                    // Bộ lọc phân loại ứng dụng
+                    LazyRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        items(filteredApps, key = { it.packageName }) { app ->
-                            val iconBitmap = remember(app.packageName) {
-                                appRepository.getAppIconBitmap(app.packageName)
-                            }
-                            val isPinnedDesktop = pinnedDesktopApps.any { it.packageName == app.packageName }
-                            val isItemBeingDragged = draggingApp?.packageName == app.packageName
-                            val itemAlpha = if (isItemBeingDragged) 0.25f else 1f
-
-                            Column(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .onGloballyPositioned { coords ->
-                                        itemCoords[app.packageName] = coords.positionInRoot()
-                                    }
-                                    .pointerInput(app.packageName) {
-                                        detectDragGesturesAfterLongPress(
-                                            onDragStart = { offset ->
-                                                draggingApp = app
-                                                val startRoot = itemCoords[app.packageName] ?: Offset.Zero
-                                                dragPosition = startRoot + offset
-                                                totalDragDistance = 0f
-                                                dragVelocityX = 0f
-                                                onStartDragIcon(app, offset)
-                                            },
-                                            onDrag = { change, dragAmount ->
-                                                change.consume()
-                                                dragPosition += dragAmount
-                                                totalDragDistance += dragAmount.getDistance()
-                                                dragVelocityX = dragVelocityX * 0.7f + dragAmount.x * 0.3f
-                                                onDragIconMove(dragAmount)
-                                            },
-                                            onDragEnd = {
-                                                if (totalDragDistance < 20f) {
-                                                    // Nhấn giữ tại chỗ -> mở menu tùy chọn
-                                                    contextMenuApp = app
-                                                } else if (isOverTaskbar) {
-                                                    // Kéo thả thẳng xuống Taskbar để ghim (Tính năng số 15)
-                                                    scope.launch {
-                                                        appRepository.pinToTaskbar(app.packageName)
-                                                    }
-                                                    Toast.makeText(context, "Đã ghim ${app.label} vào Taskbar", Toast.LENGTH_SHORT).show()
-                                                    onDragIconEnd()
-                                                    onDismiss()
-                                                } else {
-                                                    // Đã kéo -> Ghim ra Desktop tại ô thả ngón tay (Tính năng số 14)
-                                                    scope.launch {
-                                                        appRepository.pinToDesktop(app.packageName)
-                                                        if (targetCell != null && screenWidthPx > 0 && screenHeightPx > 0) {
-                                                            val dropX = (padXPx + targetCell.first * cellWidthPx + 10f) / screenWidthPx
-                                                            val dropY = (padYPx + targetCell.second * cellHeightPx + 10f) / screenHeightPx
-                                                            appRepository.saveDesktopAppPosition(app.packageName, dropX.coerceIn(0.04f, 0.90f), dropY.coerceIn(0.04f, 0.86f))
-                                                        } else if (screenWidthPx > 0 && screenHeightPx > 0) {
-                                                            val dropX = (dragPosition.x / screenWidthPx).coerceIn(0.05f, 0.92f)
-                                                            val dropY = (dragPosition.y / screenHeightPx).coerceIn(0.05f, 0.88f)
-                                                            appRepository.saveDesktopAppPosition(app.packageName, dropX, dropY)
-                                                        }
-                                                    }
-                                                    Toast.makeText(context, "Đã đặt ${app.label} vào Màn hình chính", Toast.LENGTH_SHORT).show()
-                                                    onDragIconEnd()
-                                                    onDismiss()
-                                                }
-                                                draggingApp = null
-                                                totalDragDistance = 0f
-                                                dragVelocityX = 0f
-                                            },
-                                            onDragCancel = {
-                                                draggingApp = null
-                                                totalDragDistance = 0f
-                                                dragVelocityX = 0f
-                                                onDragIconEnd()
-                                            }
-                                        )
-                                    }
-                                    .clickable {
-                                        if (draggingApp == null) {
-                                            onDismiss()
-                                            onLaunchApp(app.packageName)
-                                        }
-                                    }
-                                    .padding(8.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                // Biểu tượng app kèm chấm xanh nhận diện app đã có trên Desktop
-                                Box(contentAlignment = Alignment.TopEnd) {
-                                    if (iconBitmap != null) {
-                                        Image(
-                                            bitmap = iconBitmap,
-                                            contentDescription = app.label,
-                                            modifier = Modifier
-                                                .size(48.dp)
-                                                .graphicsLayer { alpha = itemAlpha }
-                                        )
-                                    } else {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(48.dp)
-                                                .background(Color.Gray.copy(alpha = itemAlpha), RoundedCornerShape(12.dp))
-                                        )
-                                    }
-
-                                    // Chấm xanh biểu thị ứng dụng đã xuất hiện trên Màn hình chính
-                                    if (isPinnedDesktop) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(9.dp)
-                                                .clip(CircleShape)
-                                                .background(Color(0xFF7BE28A))
-                                                .border(1.5.dp, Color(0xFF1C2230), CircleShape)
-                                        )
-                                    }
-                                }
-
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    text = app.label,
-                                    color = Color.White.copy(alpha = itemAlpha),
-                                    fontSize = 11.5.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
+                        items(DrawerFilter.entries) { filter ->
+                            FilterChip(
+                                selected = activeFilter == filter,
+                                onClick = { activeFilter = filter },
+                                label = { Text(filter.title, fontSize = 12.sp) }
+                            )
                         }
                     }
 
                     Spacer(modifier = Modifier.height(8.dp))
 
-                    // Dòng ghi chú chân ngăn kéo
-                    Text(
-                        text = "Nhấn giữ một ứng dụng rồi kéo ra màn hình chính. Chấm xanh là ứng dụng đã có trên màn hình.",
-                        color = Color.White.copy(alpha = 0.55f),
-                        fontSize = 11.sp,
-                        lineHeight = 15.sp,
-                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
-                    )
+                    if (filteredApps.isEmpty()) {
+                        Box(
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "Không tìm thấy ứng dụng phù hợp",
+                                color = Color.Gray,
+                                fontSize = 14.sp,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    } else {
+                        LazyVerticalGrid(
+                            columns = GridCells.Adaptive(minSize = 96.dp),
+                            modifier = Modifier.weight(1f),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            items(filteredApps, key = { it.packageName }) { app ->
+                                val iconBitmap = remember(app.packageName) {
+                                    appRepository.getAppIconBitmap(app.packageName)
+                                }
+                                val isPinnedDesktop = pinnedDesktopApps.any { it.packageName == app.packageName }
+                                val isItemBeingDragged = draggingApp?.packageName == app.packageName
+                                val itemAlpha = if (isItemBeingDragged) 0.25f else 1f
+
+                                Column(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .onGloballyPositioned { coords ->
+                                            itemCoords[app.packageName] = coords.positionInRoot()
+                                        }
+                                        .pointerInput(app.packageName) {
+                                            awaitPointerEventScope {
+                                                while (true) {
+                                                    val event = awaitPointerEvent()
+                                                    if (event.type == PointerEventType.Press && event.buttons.isSecondaryPressed) {
+                                                        contextMenuApp = app
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        .pointerInput(app.packageName) {
+                                            detectDragGesturesAfterLongPress(
+                                                onDragStart = { offset ->
+                                                    draggingApp = app
+                                                    val startRoot = itemCoords[app.packageName] ?: Offset.Zero
+                                                    dragPosition = startRoot + offset
+                                                    totalDragDistance = 0f
+                                                    dragVelocityX = 0f
+                                                    onStartDragIcon(app, offset)
+                                                },
+                                                onDrag = { change, dragAmount ->
+                                                    change.consume()
+                                                    dragPosition += dragAmount
+                                                    totalDragDistance += dragAmount.getDistance()
+                                                    dragVelocityX = dragVelocityX * 0.7f + dragAmount.x * 0.3f
+                                                    onDragIconMove(dragAmount)
+                                                },
+                                                onDragEnd = {
+                                                    if (totalDragDistance < 20f) {
+                                                        contextMenuApp = app
+                                                    } else if (isOverTaskbar) {
+                                                        scope.launch {
+                                                            appRepository.pinToTaskbar(app.packageName)
+                                                        }
+                                                        Toast.makeText(context, "Đã ghim ${app.label} vào Taskbar", Toast.LENGTH_SHORT).show()
+                                                        onDragIconEnd()
+                                                        onDismiss()
+                                                    } else {
+                                                        scope.launch {
+                                                            appRepository.pinToDesktop(app.packageName)
+                                                            if (targetCell != null && screenWidthPx > 0 && screenHeightPx > 0) {
+                                                                val dropX = (padXPx + targetCell.first * cellWidthPx + 10f) / screenWidthPx
+                                                                val dropY = (padYPx + targetCell.second * cellHeightPx + 10f) / screenHeightPx
+                                                                appRepository.saveDesktopAppPosition(app.packageName, dropX.coerceIn(0.04f, 0.90f), dropY.coerceIn(0.04f, 0.86f))
+                                                            } else if (screenWidthPx > 0 && screenHeightPx > 0) {
+                                                                val dropX = (dragPosition.x / screenWidthPx).coerceIn(0.05f, 0.92f)
+                                                                val dropY = (dragPosition.y / screenHeightPx).coerceIn(0.05f, 0.88f)
+                                                                appRepository.saveDesktopAppPosition(app.packageName, dropX, dropY)
+                                                            }
+                                                        }
+                                                        Toast.makeText(context, "Đã đặt ${app.label} vào Màn hình chính", Toast.LENGTH_SHORT).show()
+                                                        onDragIconEnd()
+                                                        onDismiss()
+                                                    }
+                                                    draggingApp = null
+                                                    totalDragDistance = 0f
+                                                    dragVelocityX = 0f
+                                                },
+                                                onDragCancel = {
+                                                    draggingApp = null
+                                                    totalDragDistance = 0f
+                                                    dragVelocityX = 0f
+                                                    onDragIconEnd()
+                                                }
+                                            )
+                                        }
+                                        .clickable {
+                                            if (draggingApp == null) {
+                                                onDismiss()
+                                                onLaunchApp(app.packageName)
+                                            }
+                                        }
+                                        .padding(8.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    Box(contentAlignment = Alignment.TopEnd) {
+                                        if (iconBitmap != null) {
+                                            Image(
+                                                bitmap = iconBitmap,
+                                                contentDescription = app.label,
+                                                modifier = Modifier
+                                                    .size(48.dp)
+                                                    .graphicsLayer { alpha = itemAlpha }
+                                            )
+                                        } else {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(48.dp)
+                                                    .background(Color.Gray.copy(alpha = itemAlpha), RoundedCornerShape(12.dp))
+                                            )
+                                        }
+
+                                        if (isPinnedDesktop) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(9.dp)
+                                                    .clip(CircleShape)
+                                                    .background(Color(0xFF7BE28A))
+                                                    .border(1.5.dp, Color(0xFF171D2B), CircleShape)
+                                            )
+                                        }
+                                    }
+
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text(
+                                        text = app.label,
+                                        color = Color.White.copy(alpha = itemAlpha),
+                                        fontSize = 11.5.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+                    HorizontalDivider(color = Color.White.copy(alpha = 0.1f))
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    // Thanh chân Start Menu: hướng dẫn + nút nhanh (Làm mới / Cài đặt / Chế độ chờ)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = if (isFreeformLaunchMode) "Chế độ: Cửa sổ nổi • Chấm xanh: đã ghim" else "Chế độ: Toàn màn • Chấm xanh: đã ghim",
+                            color = Color.White.copy(alpha = 0.6f),
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            IconButton(
+                                onClick = {
+                                    scope.launch {
+                                        appRepository.refreshApps()
+                                        Toast.makeText(context, "Đã làm mới danh sách ứng dụng", Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                Icon(Icons.Default.Refresh, contentDescription = "Làm mới", tint = Color.LightGray, modifier = Modifier.size(18.dp))
+                            }
+                            IconButton(
+                                onClick = {
+                                    onDismiss()
+                                    onOpenSettings()
+                                },
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                Icon(Icons.Default.Settings, contentDescription = "Cài đặt", tint = Color.LightGray, modifier = Modifier.size(18.dp))
+                            }
+                            IconButton(
+                                onClick = {
+                                    onDismiss()
+                                    onToggleStandby()
+                                },
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                Icon(Icons.Default.Lock, contentDescription = "Màn hình chờ", tint = Color(0xFF00E5FF), modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
                 }
             }
 
-            // Preview icon nổi bám theo ngón tay khi đang kéo thả (Ghost icon với độ nghiêng vật lý)
+            // Preview icon nổi bám theo ngón tay khi kéo từ Ngăn kéo
             if (draggingApp != null) {
                 val dragIconBitmap = remember(draggingApp!!.packageName) {
                     appRepository.getAppIconBitmap(draggingApp!!.packageName)
@@ -468,7 +596,7 @@ fun AppDrawerOverlay(
         }
     }
 
-    // Context Menu khi nhấn giữ app trong Drawer
+    // Context Menu khi nhấn giữ hoặc chuột phải vào app trong Ngăn kéo
     if (contextMenuApp != null) {
         val app = contextMenuApp!!
         val isPinnedDesktop = pinnedDesktopApps.any { it.packageName == app.packageName }
@@ -495,6 +623,32 @@ fun AppDrawerOverlay(
             },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(
+                        onClick = {
+                            contextMenuApp = null
+                            onDismiss()
+                            if (onLaunchAppWithMode != null) onLaunchAppWithMode(app.packageName, DesktopLaunchMode.FREEFORM)
+                            else DesktopWindowHelper.launchApp(context, app.packageName, DesktopLaunchMode.FREEFORM)
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Mở dạng Cửa sổ nổi (Freeform)", modifier = Modifier.fillMaxWidth(), color = Color(0xFF00E5FF))
+                    }
+
+                    TextButton(
+                        onClick = {
+                            contextMenuApp = null
+                            onDismiss()
+                            if (onLaunchAppWithMode != null) onLaunchAppWithMode(app.packageName, DesktopLaunchMode.FULLSCREEN)
+                            else DesktopWindowHelper.launchApp(context, app.packageName, DesktopLaunchMode.FULLSCREEN)
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Mở Toàn màn hình", modifier = Modifier.fillMaxWidth())
+                    }
+
+                    HorizontalDivider(color = Color.White.copy(alpha = 0.1f))
+
                     TextButton(
                         onClick = {
                             scope.launch {

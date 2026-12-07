@@ -40,6 +40,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInParent
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -58,6 +60,8 @@ import com.example.dexlauncher.data.repository.AppRepository
 import com.example.dexlauncher.data.repository.DesktopFolder
 import com.example.dexlauncher.data.repository.DesktopWidgetItem
 import com.example.dexlauncher.data.repository.DesktopWidgetType
+import com.example.dexlauncher.util.DesktopLaunchMode
+import com.example.dexlauncher.util.DesktopWindowHelper
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -143,7 +147,8 @@ fun DesktopScreen(
     showShadow: Boolean,
     layoutMode: String,
     onLaunchApp: (String) -> Unit = {},
-    onToggleLayoutMode: (() -> Unit)? = null
+    onToggleLayoutMode: (() -> Unit)? = null,
+    onLaunchAppWithMode: ((String, DesktopLaunchMode) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -212,6 +217,16 @@ fun DesktopScreen(
         modifier = Modifier
             .fillMaxSize()
             .padding(12.dp)
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        if (event.type == PointerEventType.Press && event.buttons.isSecondaryPressed) {
+                            isDesktopBackgroundMenuOpen = true
+                        }
+                    }
+                }
+            }
             .pointerInput(Unit) {
                 detectTapGestures(
                     onLongPress = {
@@ -473,6 +488,16 @@ fun DesktopScreen(
                         .zIndex(1f)
                         .clip(RoundedCornerShape(iconCornerRadius.dp))
                         .pointerInput(app.packageName) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    if (event.type == PointerEventType.Press && event.buttons.isSecondaryPressed) {
+                                        selectedAppForMenu = app
+                                    }
+                                }
+                            }
+                        }
+                        .pointerInput(app.packageName) {
                             detectDragGesturesAfterLongPress(
                                 onDragStart = { offset ->
                                     draggedApp = app
@@ -639,6 +664,16 @@ fun DesktopScreen(
                         }
                         .zIndex(1f)
                         .clip(RoundedCornerShape(iconCornerRadius.dp))
+                        .pointerInput(app.packageName) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    if (event.type == PointerEventType.Press && event.buttons.isSecondaryPressed) {
+                                        selectedAppForMenu = app
+                                    }
+                                }
+                            }
+                        }
                         .pointerInput(app.packageName) {
                             detectDragGesturesAfterLongPress(
                                 onDragStart = { offset ->
@@ -921,6 +956,56 @@ fun DesktopScreen(
             },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(
+                        onClick = {
+                            selectedAppForMenu = null
+                            if (onLaunchAppWithMode != null) onLaunchAppWithMode(app.packageName, DesktopLaunchMode.FREEFORM)
+                            else DesktopWindowHelper.launchApp(context, app.packageName, DesktopLaunchMode.FREEFORM)
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Mở dạng Cửa sổ nổi (Freeform)", modifier = Modifier.fillMaxWidth(), color = Color(0xFF00E5FF), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                selectedAppForMenu = null
+                                if (onLaunchAppWithMode != null) onLaunchAppWithMode(app.packageName, DesktopLaunchMode.SPLIT_LEFT)
+                                else DesktopWindowHelper.launchApp(context, app.packageName, DesktopLaunchMode.SPLIT_LEFT)
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Chia Trái", fontSize = 11.5.sp, maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                selectedAppForMenu = null
+                                if (onLaunchAppWithMode != null) onLaunchAppWithMode(app.packageName, DesktopLaunchMode.SPLIT_RIGHT)
+                                else DesktopWindowHelper.launchApp(context, app.packageName, DesktopLaunchMode.SPLIT_RIGHT)
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Chia Phải", fontSize = 11.5.sp, maxLines = 1)
+                        }
+                    }
+
+                    TextButton(
+                        onClick = {
+                            selectedAppForMenu = null
+                            if (onLaunchAppWithMode != null) onLaunchAppWithMode(app.packageName, DesktopLaunchMode.FULLSCREEN)
+                            else DesktopWindowHelper.launchApp(context, app.packageName, DesktopLaunchMode.FULLSCREEN)
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Mở Toàn màn hình", modifier = Modifier.fillMaxWidth(), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+
+                    HorizontalDivider(color = Color.White.copy(alpha = 0.1f))
+
                     TextButton(
                         onClick = {
                             scope.launch { appRepository.unpinFromDesktop(app.packageName) }
