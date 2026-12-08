@@ -242,6 +242,31 @@ class AppRepository(private val context: Context) {
         prefs.edit().putString("desktop_app_positions", serialized).apply()
     }
 
+    fun getDesktopGridCells(): Map<String, Pair<Int, Int>> {
+        val raw = prefs.getString("desktop_grid_cells", "") ?: ""
+        if (raw.isBlank()) return emptyMap()
+        val result = mutableMapOf<String, Pair<Int, Int>>()
+        raw.split(";").forEach { entry ->
+            val parts = entry.split(":")
+            if (parts.size == 2) {
+                val coords = parts[1].split(",")
+                if (coords.size == 2) {
+                    val c = coords[0].toIntOrNull()
+                    val r = coords[1].toIntOrNull()
+                    if (c != null && r != null && c >= 0 && r >= 0) {
+                        result[parts[0]] = Pair(c, r)
+                    }
+                }
+            }
+        }
+        return result
+    }
+
+    fun saveDesktopGridCells(cells: Map<String, Pair<Int, Int>>) {
+        val serialized = cells.entries.joinToString(";") { "${it.key}:${it.value.first},${it.value.second}" }
+        prefs.edit().putString("desktop_grid_cells", serialized).apply()
+    }
+
     fun getDesktopAppOrder(): List<String> {
         val raw = prefs.getString("desktop_app_order", "") ?: ""
         return if (raw.isBlank()) emptyList() else raw.split(",")
@@ -253,10 +278,22 @@ class AppRepository(private val context: Context) {
         _pinnedDesktopApps.value = _pinnedDesktopApps.value.sortedBy { orderMap[it.packageName] ?: 999 }
     }
 
-    suspend fun pinToDesktop(packageName: String) {
+    suspend fun pinToDesktop(packageName: String, targetCol: Int? = null, targetRow: Int? = null) {
         val currentSet = getPinnedDesktopPackages().toMutableSet()
         currentSet.add(packageName)
         prefs.edit().putStringSet("pinned_desktop_packages", currentSet).apply()
+
+        if (targetCol != null && targetRow != null && targetCol >= 0 && targetRow >= 0) {
+            val cells = getDesktopGridCells().toMutableMap()
+            val displacedPkg = cells.entries.firstOrNull {
+                it.key != packageName && it.value.first == targetCol && it.value.second == targetRow
+            }?.key
+            if (displacedPkg != null) {
+                cells.remove(displacedPkg)
+            }
+            cells[packageName] = Pair(targetCol, targetRow)
+            saveDesktopGridCells(cells)
+        }
 
         val currentOrder = getDesktopAppOrder().toMutableList()
         if (!currentOrder.contains(packageName)) {
@@ -275,6 +312,17 @@ class AppRepository(private val context: Context) {
         if (currentOrder.contains(packageName)) {
             currentOrder.remove(packageName)
             prefs.edit().putString("desktop_app_order", currentOrder.joinToString(",")).apply()
+        }
+
+        val cells = getDesktopGridCells().toMutableMap()
+        if (cells.remove(packageName) != null) {
+            saveDesktopGridCells(cells)
+        }
+
+        val positions = getDesktopAppPositions().toMutableMap()
+        if (positions.remove(packageName) != null) {
+            val serialized = positions.entries.joinToString(";") { "${it.key}:${it.value.first},${it.value.second}" }
+            prefs.edit().putString("desktop_app_positions", serialized).apply()
         }
         refreshApps()
     }

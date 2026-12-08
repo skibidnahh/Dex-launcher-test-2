@@ -1,11 +1,21 @@
 package com.example.dexlauncher.ui.settings
 
 import android.app.Activity
+import android.app.AppOpsManager
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.PowerManager
+import android.os.Process
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -163,7 +173,7 @@ fun SettingsScreen(
                                 is SettingsPage.Animations -> "Hiệu ứng chuyển động"
                                 is SettingsPage.HiddenApps -> "Ứng dụng đã ẩn"
                                 is SettingsPage.ShizukuBeta -> "Shizuku (BETA)"
-                                is SettingsPage.Permissions -> "Quyền & Tương thích"
+                                is SettingsPage.Permissions -> "Bật / Cấp quyền"
                                 is SettingsPage.About -> "Giới thiệu"
                             },
                             color = OneUiTextPrimary,
@@ -371,8 +381,8 @@ fun MainSettingsList(
                 page = SettingsPage.Permissions,
                 icon = Icons.Default.AdminPanelSettings,
                 iconBg = Color(0xFF5C6BC0),
-                title = "Quyền & Tương thích",
-                desc = "Usage Access • Lệnh ADB"
+                title = "Bật / Cấp quyền",
+                desc = "Hiển thị trên app khác • Usage Access • Pin • App Info"
             ),
             SettingsMenuEntry(
                 page = SettingsPage.About,
@@ -1167,39 +1177,47 @@ fun DesktopSettingsPage(
         }
 
         item {
-            SettingsCard(title = "Chế độ mở ứng dụng (Open Android DeX)") {
+            SettingsCard(title = "Chế độ mở ứng dụng mặc định") {
+                Text(
+                    "Chọn chế độ khởi chạy ứng dụng mặc định từ Desktop, Ngăn ứng dụng và Thanh tác vụ:",
+                    color = OneUiTextSecondary,
+                    fontSize = 12.5.sp
+                )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-                        Text(
-                            "Mở ứng dụng dạng Cửa sổ nổi (Freeform)",
-                            color = OneUiTextPrimary,
-                            fontSize = 14.5.sp,
-                            fontWeight = FontWeight.Medium
-                        )
-                        Text(
-                            "Khởi chạy ứng dụng trong cửa sổ đổi kích thước không cần root (Android 10+ & Shizuku)",
-                            color = OneUiTextSecondary,
-                            fontSize = 12.sp
-                        )
+                    listOf(
+                        true to "Cửa sổ nổi (Mặc định)",
+                        false to "Toàn màn hình"
+                    ).forEach { (isFreeform, label) ->
+                        val selected = settings.launchInFreeform == isFreeform
+                        Surface(
+                            onClick = {
+                                scope.launch { settingsRepository.updateLaunchInFreeform(isFreeform) }
+                            },
+                            shape = CircleShape,
+                            color = if (selected) OneUiAccent else OneUiSoftButton,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(
+                                text = label,
+                                color = if (selected) Color.White else OneUiTextPrimary,
+                                fontSize = 12.5.sp,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                textAlign = TextAlign.Center,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp)
+                            )
+                        }
                     }
-                    Switch(
-                        checked = settings.launchInFreeform,
-                        onCheckedChange = { enabled ->
-                            scope.launch { settingsRepository.updateLaunchInFreeform(enabled) }
-                        },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = Color.White,
-                            checkedTrackColor = OneUiAccent,
-                            uncheckedThumbColor = Color.White,
-                            uncheckedTrackColor = Color(0xFFD0D3DA),
-                            uncheckedBorderColor = Color.Transparent
-                        )
-                    )
                 }
+                Text(
+                    "Chế độ Cửa sổ nổi mở ứng dụng theo dạng cửa sổ tự do phong cách DeX (Android 10+ / Shizuku).",
+                    color = OneUiTextSecondary,
+                    fontSize = 12.sp
+                )
             }
         }
 
@@ -1797,26 +1815,221 @@ fun ShizukuSettingsPage() {
     }
 }
 
+private fun hasUsageAccessPermission(context: Context): Boolean {
+    return try {
+        val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as? AppOpsManager ?: return false
+        val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            appOps.unsafeCheckOpNoThrow(
+                AppOpsManager.OPSTR_GET_USAGE_STATS,
+                Process.myUid(),
+                context.packageName
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            appOps.checkOpNoThrow(
+                AppOpsManager.OPSTR_GET_USAGE_STATS,
+                Process.myUid(),
+                context.packageName
+            )
+        }
+        mode == AppOpsManager.MODE_ALLOWED
+    } catch (_: Exception) {
+        false
+    }
+}
+
+private fun isIgnoringBatteryOpt(context: Context): Boolean {
+    return try {
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return false
+        pm.isIgnoringBatteryOptimizations(context.packageName)
+    } catch (_: Exception) {
+        false
+    }
+}
+
+private fun isDefaultHomeLauncher(context: Context): Boolean {
+    return try {
+        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+        val res = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            context.packageManager.resolveActivity(intent, PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong()))
+        } else {
+            @Suppress("DEPRECATION")
+            context.packageManager.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY)
+        }
+        res?.activityInfo?.packageName == context.packageName
+    } catch (_: Exception) {
+        false
+    }
+}
+
 @Composable
 fun PermissionsSettingsPage() {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val clipboardManager = LocalClipboardManager.current
     val adbCommand = "adb shell pm grant com.example.dexlauncher android.permission.WRITE_SECURE_SETTINGS"
 
+    var canDrawOverlay by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
+    var hasUsageAccess by remember { mutableStateOf(hasUsageAccessPermission(context)) }
+    var canWriteSettings by remember { mutableStateOf(Settings.System.canWrite(context)) }
+    var ignoringBattery by remember { mutableStateOf(isIgnoringBatteryOpt(context)) }
+    var isDefaultHome by remember { mutableStateOf(isDefaultHomeLauncher(context)) }
+
+    fun refreshPermissions() {
+        canDrawOverlay = Settings.canDrawOverlays(context)
+        hasUsageAccess = hasUsageAccessPermission(context)
+        canWriteSettings = Settings.System.canWrite(context)
+        ignoringBattery = isIgnoringBatteryOpt(context)
+        isDefaultHome = isDefaultHomeLauncher(context)
+        if (canDrawOverlay) {
+            DeXApplication.instance.syncTaskbarOverlayService()
+        }
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                refreshPermissions()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    val grantedCount = listOf(canDrawOverlay, hasUsageAccess, canWriteSettings, ignoringBattery, isDefaultHome).count { it }
+
     LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
-            SettingsCard(title = "Quyền hệ thống & ADB") {
-                Button(
-                    onClick = {
-                        try { context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) } catch (_: Exception) {}
-                    },
-                    shape = CircleShape,
-                    colors = ButtonDefaults.buttonColors(containerColor = OneUiAccent)
+            SettingsCard(title = "Bật / Cấp quyền hệ thống ($grantedCount/5 đã bật)") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Cấp quyền Usage Access", color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        text = "Cấp đủ các quyền bên dưới để Taskbar luôn nổi trên ứng dụng toàn màn hình và điều khiển độ sáng, xoay màn hình.",
+                        color = OneUiTextSecondary,
+                        fontSize = 12.5.sp,
+                        modifier = Modifier.weight(1f).padding(end = 8.dp)
+                    )
+                    OutlinedButton(
+                        onClick = { refreshPermissions() },
+                        shape = CircleShape,
+                        border = BorderStroke(1.dp, Color(0xFFD0D3DA))
+                    ) {
+                        Text("Kiểm tra", color = OneUiTextPrimary, fontSize = 12.sp)
+                    }
                 }
 
-                Text("Lệnh ADB cấp quyền bảo mật:", color = OneUiTextSecondary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                HorizontalDivider(color = OneUiDivider)
+
+                PermissionActionRow(
+                    title = "Hiển thị trên ứng dụng khác",
+                    desc = "Giữ thanh Taskbar dưới đáy luôn hiện kể cả khi mở ứng dụng toàn màn hình.",
+                    granted = canDrawOverlay,
+                    onClick = {
+                        try {
+                            val intent = Intent(
+                                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                Uri.parse("package:${context.packageName}")
+                            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            context.startActivity(intent)
+                        } catch (_: Exception) {
+                            try {
+                                context.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                            } catch (_: Exception) {}
+                        }
+                    }
+                )
+
+                HorizontalDivider(color = OneUiDivider)
+
+                PermissionActionRow(
+                    title = "Truy cập dữ liệu sử dụng (Usage Access)",
+                    desc = "Nhận diện ứng dụng đang mở để hiển thị chấm trạng thái trên Taskbar.",
+                    granted = hasUsageAccess,
+                    onClick = {
+                        try {
+                            context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        } catch (_: Exception) {}
+                    }
+                )
+
+                HorizontalDivider(color = OneUiDivider)
+
+                PermissionActionRow(
+                    title = "Thay đổi cài đặt hệ thống (Write Settings)",
+                    desc = "Chỉnh trực tiếp độ sáng màn hình và bật/tắt tự động xoay trong Quick Panel.",
+                    granted = canWriteSettings,
+                    onClick = {
+                        try {
+                            val intent = Intent(
+                                Settings.ACTION_MANAGE_WRITE_SETTINGS,
+                                Uri.parse("package:${context.packageName}")
+                            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            context.startActivity(intent)
+                        } catch (_: Exception) {
+                            try {
+                                context.startActivity(Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                            } catch (_: Exception) {}
+                        }
+                    }
+                )
+
+                HorizontalDivider(color = OneUiDivider)
+
+                PermissionActionRow(
+                    title = "Không tối ưu hóa pin (Chạy nền)",
+                    desc = "Giữ dịch vụ thanh Taskbar và màn hình chờ không bị hệ thống tắt ngầm.",
+                    granted = ignoringBattery,
+                    onClick = {
+                        try {
+                            val intent = Intent(
+                                Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                Uri.parse("package:${context.packageName}")
+                            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            context.startActivity(intent)
+                        } catch (_: Exception) {
+                            try {
+                                context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                            } catch (_: Exception) {}
+                        }
+                    }
+                )
+
+                HorizontalDivider(color = OneUiDivider)
+
+                PermissionActionRow(
+                    title = "Đặt làm Màn hình chính mặc định",
+                    desc = "Nhấn nút Home hệ thống để quay về DeX Launcher nhanh chóng.",
+                    granted = isDefaultHome,
+                    onClick = {
+                        try {
+                            context.startActivity(Intent(Settings.ACTION_HOME_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        } catch (_: Exception) {}
+                    }
+                )
+
+                HorizontalDivider(color = OneUiDivider)
+
+                Button(
+                    onClick = { DesktopWindowHelper.openAppInfo(context, context.packageName) },
+                    shape = CircleShape,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.buttonColors(containerColor = OneUiAccent)
+                ) {
+                    Icon(Icons.Default.SettingsApplications, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Mở trang Thông tin & Quyền ứng dụng", color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+
+        item {
+            SettingsCard(title = "Lệnh ADB nâng cao (Tùy chọn)") {
+                Text("Cấp quyền WRITE_SECURE_SETTINGS qua ADB:", color = OneUiTextSecondary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(16.dp),
@@ -1836,7 +2049,10 @@ fun PermissionsSettingsPage() {
                             overflow = TextOverflow.Ellipsis
                         )
                         Surface(
-                            onClick = { clipboardManager.setText(AnnotatedString(adbCommand)) },
+                            onClick = {
+                                clipboardManager.setText(AnnotatedString(adbCommand))
+                                Toast.makeText(context, "Đã sao chép lệnh ADB", Toast.LENGTH_SHORT).show()
+                            },
                             shape = CircleShape,
                             color = OneUiAccent
                         ) {
@@ -1851,6 +2067,72 @@ fun PermissionsSettingsPage() {
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun PermissionActionRow(
+    title: String,
+    desc: String,
+    granted: Boolean,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = title,
+                    color = OneUiTextPrimary,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                Surface(
+                    shape = CircleShape,
+                    color = if (granted) Color(0x1F16A34A) else Color(0x1FEA580C)
+                ) {
+                    Text(
+                        text = if (granted) "Đã bật" else "Chưa bật",
+                        color = if (granted) Color(0xFF15803D) else Color(0xFFC2410C),
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = desc,
+                color = OneUiTextSecondary,
+                fontSize = 12.sp,
+                lineHeight = 16.sp
+            )
+        }
+
+        Surface(
+            onClick = onClick,
+            shape = CircleShape,
+            color = if (granted) OneUiSoftButton else OneUiAccent
+        ) {
+            Text(
+                text = if (granted) "Kiểm tra" else "Bật quyền",
+                color = if (granted) OneUiTextPrimary else Color.White,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+            )
         }
     }
 }

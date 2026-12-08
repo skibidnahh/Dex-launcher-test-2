@@ -289,40 +289,6 @@ fun TaskbarView(
                 }
             }
 
-            // Nút chuyển nhanh chế độ mở cửa sổ (Open Android DeX style)
-            Surface(
-                modifier = Modifier
-                    .padding(end = 6.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .clickable { onToggleFreeformLaunchMode() },
-                color = if (isFreeformLaunchMode) Color(0x3300E5FF) else Color(0x22FFFFFF),
-                border = BorderStroke(
-                    1.dp,
-                    if (isFreeformLaunchMode) Color(0xFF00E5FF) else Color(0x44FFFFFF)
-                ),
-                shape = RoundedCornerShape(14.dp)
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Icon(
-                        if (isFreeformLaunchMode) Icons.Default.PictureInPictureAlt else Icons.Default.Fullscreen,
-                        contentDescription = "Chế độ mở ứng dụng",
-                        tint = if (isFreeformLaunchMode) Color(0xFF00E5FF) else Color.LightGray,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Text(
-                        text = if (isFreeformLaunchMode) "Cửa sổ" else "Toàn màn",
-                        color = Color.White,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1
-                    )
-                }
-            }
-
             // Khay hệ thống (System Tray thật theo thời gian thực)
             Row(
                 modifier = Modifier

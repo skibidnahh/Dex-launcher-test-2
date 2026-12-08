@@ -62,6 +62,8 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         updateFullscreenMode()
         handleIncomingIntent(intent)
+        DeXApplication.instance.setLauncherForeground(true)
+        DeXApplication.instance.syncTaskbarOverlayService()
 
         setContent {
             DeXLauncherTheme {
@@ -86,16 +88,47 @@ class MainActivity : ComponentActivity() {
         if (intent == null) return
         val now = System.currentTimeMillis()
         when {
-            intent.getBooleanExtra("OPEN_DRAWER", false) -> externalActionTrigger = "OPEN_DRAWER" to now
-            intent.getBooleanExtra("OPEN_QUICK_PANEL", false) -> externalActionTrigger = "OPEN_QUICK_PANEL" to now
-            intent.getBooleanExtra("OPEN_SETTINGS", false) -> externalActionTrigger = "OPEN_SETTINGS" to now
-            intent.getBooleanExtra("OPEN_STANDBY", false) -> externalActionTrigger = "OPEN_STANDBY" to now
+            intent.getBooleanExtra("GO_HOME", false) -> {
+                intent.removeExtra("GO_HOME")
+                externalActionTrigger = "GO_HOME" to now
+            }
+            intent.getBooleanExtra("OPEN_RECENTS", false) -> {
+                intent.removeExtra("OPEN_RECENTS")
+                externalActionTrigger = "OPEN_RECENTS" to now
+            }
+            intent.getBooleanExtra("OPEN_DRAWER", false) -> {
+                intent.removeExtra("OPEN_DRAWER")
+                externalActionTrigger = "OPEN_DRAWER" to now
+            }
+            intent.getBooleanExtra("OPEN_QUICK_PANEL", false) -> {
+                intent.removeExtra("OPEN_QUICK_PANEL")
+                externalActionTrigger = "OPEN_QUICK_PANEL" to now
+            }
+            intent.getBooleanExtra("OPEN_SETTINGS", false) -> {
+                intent.removeExtra("OPEN_SETTINGS")
+                externalActionTrigger = "OPEN_SETTINGS" to now
+            }
+            intent.getBooleanExtra("OPEN_PERMISSIONS", false) -> {
+                intent.removeExtra("OPEN_PERMISSIONS")
+                externalActionTrigger = "OPEN_PERMISSIONS" to now
+            }
+            intent.getBooleanExtra("OPEN_STANDBY", false) -> {
+                intent.removeExtra("OPEN_STANDBY")
+                externalActionTrigger = "OPEN_STANDBY" to now
+            }
         }
     }
 
     override fun onResume() {
         super.onResume()
+        DeXApplication.instance.setLauncherForeground(true)
+        DeXApplication.instance.syncTaskbarOverlayService()
         updateFullscreenMode()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        DeXApplication.instance.setLauncherForeground(false)
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -200,25 +233,59 @@ fun DeXLauncherApp(
 
     LaunchedEffect(externalActionTrigger) {
         when (externalActionTrigger?.first) {
+            "GO_HOME" -> {
+                StandbyStateManager.isInStandby = false
+                isAppDrawerOpen = false
+                isQuickPanelOpen = false
+                isSettingsOpen = false
+                isAppSwitcherOpen = false
+                onConsumeExternalAction()
+            }
+            "OPEN_RECENTS" -> {
+                StandbyStateManager.isInStandby = false
+                isAppSwitcherOpen = true
+                isAppDrawerOpen = false
+                isQuickPanelOpen = false
+                isSettingsOpen = false
+                onConsumeExternalAction()
+            }
             "OPEN_DRAWER" -> {
                 StandbyStateManager.isInStandby = false
                 isAppDrawerOpen = true
                 isQuickPanelOpen = false
+                isAppSwitcherOpen = false
                 onConsumeExternalAction()
             }
             "OPEN_QUICK_PANEL" -> {
                 StandbyStateManager.isInStandby = false
                 isQuickPanelOpen = true
                 isAppDrawerOpen = false
+                isAppSwitcherOpen = false
                 onConsumeExternalAction()
             }
             "OPEN_SETTINGS" -> {
                 StandbyStateManager.isInStandby = false
                 settingsInitialPage = SettingsPage.Main
                 isSettingsOpen = true
+                isAppDrawerOpen = false
+                isQuickPanelOpen = false
+                isAppSwitcherOpen = false
+                onConsumeExternalAction()
+            }
+            "OPEN_PERMISSIONS" -> {
+                StandbyStateManager.isInStandby = false
+                settingsInitialPage = SettingsPage.Permissions
+                isSettingsOpen = true
+                isAppDrawerOpen = false
+                isQuickPanelOpen = false
+                isAppSwitcherOpen = false
                 onConsumeExternalAction()
             }
             "OPEN_STANDBY" -> {
+                isAppDrawerOpen = false
+                isQuickPanelOpen = false
+                isSettingsOpen = false
+                isAppSwitcherOpen = false
                 StandbyStateManager.isInStandby = true
                 onConsumeExternalAction()
             }
@@ -394,7 +461,9 @@ fun DeXLauncherApp(
                     isSettingsOpen = true
                 },
                 onToggleStandby = { StandbyStateManager.isInStandby = true },
-                onLaunchAppWithMode = launchWithExplicitMode
+                onLaunchAppWithMode = launchWithExplicitMode,
+                iconSize = settingsFlow.iconSize,
+                iconLabelSize = settingsFlow.iconLabelSize
             )
 
             if (isQuickPanelOpen) {
@@ -403,6 +472,11 @@ fun DeXLauncherApp(
                     onOpenSettings = {
                         isQuickPanelOpen = false
                         settingsInitialPage = SettingsPage.Main
+                        isSettingsOpen = true
+                    },
+                    onOpenPermissions = {
+                        isQuickPanelOpen = false
+                        settingsInitialPage = SettingsPage.Permissions
                         isSettingsOpen = true
                     },
                     isFreeformLaunchMode = settingsFlow.launchInFreeform,

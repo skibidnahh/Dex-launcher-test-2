@@ -39,6 +39,7 @@ import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -51,9 +52,11 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.example.dexlauncher.data.model.AppInfo
 import com.example.dexlauncher.data.repository.AppRepository
+import com.example.dexlauncher.ui.desktop.computeDesktopGridMetrics
 import com.example.dexlauncher.util.DesktopLaunchMode
 import com.example.dexlauncher.util.DesktopWindowHelper
 import kotlinx.coroutines.launch
+import kotlin.math.floor
 
 private enum class DrawerFilter(val title: String) {
     ALL("Tất cả"),
@@ -74,10 +77,13 @@ fun AppDrawerOverlay(
     isFreeformLaunchMode: Boolean = true,
     onOpenSettings: () -> Unit = {},
     onToggleStandby: () -> Unit = {},
-    onLaunchAppWithMode: ((String, DesktopLaunchMode) -> Unit)? = null
+    onLaunchAppWithMode: ((String, DesktopLaunchMode) -> Unit)? = null,
+    iconSize: Int = 64,
+    iconLabelSize: Int = 12
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
+    val configuration = LocalConfiguration.current
     val installedApps by appRepository.installedApps.collectAsState()
     val hiddenPackages by appRepository.hiddenPackages.collectAsState()
     val pinnedDesktopApps by appRepository.pinnedDesktopApps.collectAsState()
@@ -92,7 +98,19 @@ fun AppDrawerOverlay(
     var dragPosition by remember { mutableStateOf(Offset.Zero) }
     var totalDragDistance by remember { mutableFloatStateOf(0f) }
     var dragVelocityX by remember { mutableFloatStateOf(0f) }
+    var containerRootOffset by remember { mutableStateOf(Offset.Zero) }
     val itemCoords = remember { mutableStateMapOf<String, Offset>() }
+
+    // Luôn dọn sạch trạng thái kéo thả khi đóng/mở ngăn ứng dụng để tránh kẹt thẻ nổi
+    LaunchedEffect(visible) {
+        if (!visible) {
+            draggingApp = null
+            dragPosition = Offset.Zero
+            totalDragDistance = 0f
+            dragVelocityX = 0f
+            contextMenuApp = null
+        }
+    }
 
     val filteredApps = remember(installedApps, hiddenPackages, searchQuery, activeFilter, pinnedDesktopApps, pinnedTaskbarApps) {
         val pinnedSet = (pinnedDesktopApps.map { it.packageName } + pinnedTaskbarApps.map { it.packageName }).toSet()
@@ -111,62 +129,6 @@ fun AppDrawerOverlay(
         }
     }
 
-    val screenHeightPx = context.resources.displayMetrics.heightPixels.toFloat()
-    val screenWidthPx = context.resources.displayMetrics.widthPixels.toFloat()
-    val taskbarHeightPx = with(density) { 64.dp.toPx() }
-
-    val isOverTaskbar = remember(dragPosition, screenHeightPx, taskbarHeightPx) {
-        dragPosition.y >= (screenHeightPx - taskbarHeightPx)
-    }
-
-    val cellWidthPx = with(density) { 96.dp.toPx() }
-    val cellHeightPx = with(density) { 104.dp.toPx() }
-    val padXPx = with(density) { 16.dp.toPx() }
-    val padYPx = with(density) { 16.dp.toPx() }
-
-    val cols = remember(screenWidthPx, cellWidthPx, padXPx) {
-        ((screenWidthPx - padXPx * 2) / cellWidthPx).toInt().coerceAtLeast(1)
-    }
-    val rows = remember(screenHeightPx, taskbarHeightPx, cellHeightPx, padYPx) {
-        ((screenHeightPx - taskbarHeightPx - padYPx * 2) / cellHeightPx).toInt().coerceAtLeast(1)
-    }
-
-    val targetCell = remember(dragPosition, cols, rows, padXPx, padYPx, cellWidthPx, cellHeightPx, isOverTaskbar) {
-        if (isOverTaskbar || dragPosition == Offset.Zero) null
-        else {
-            val c = ((dragPosition.x - padXPx) / cellWidthPx).toInt()
-            val r = ((dragPosition.y - padYPx) / cellHeightPx).toInt()
-            if (c in 0 until cols && r in 0 until rows) Pair(c, r) else null
-        }
-    }
-
-    val drawerWidthPx = with(density) { 520.dp.toPx() }
-    val drawerHeightPx = with(density) { 620.dp.toPx() }
-    val isDraggingOutside = remember(dragPosition, draggingApp) {
-        if (draggingApp == null) false
-        else dragPosition.x > (drawerWidthPx + 30f) || dragPosition.y < (screenHeightPx - drawerHeightPx - 50f)
-    }
-
-    val animatedDrawerAlpha by animateFloatAsState(
-        targetValue = when {
-            draggingApp == null -> 1f
-            isDraggingOutside -> 0.08f
-            else -> 0.82f
-        },
-        animationSpec = tween(durationMillis = 200),
-        label = "drawerAlpha"
-    )
-
-    val animatedScrimAlpha by animateFloatAsState(
-        targetValue = when {
-            draggingApp == null -> 0.45f
-            isDraggingOutside -> 0.02f
-            else -> 0.25f
-        },
-        animationSpec = tween(durationMillis = 200),
-        label = "scrimAlpha"
-    )
-
     val animatedTilt by animateFloatAsState(
         targetValue = (dragVelocityX * 0.14f).coerceIn(-14f, 14f),
         animationSpec = spring(stiffness = 500f, dampingRatio = 0.7f),
@@ -178,53 +140,98 @@ fun AppDrawerOverlay(
         enter = fadeIn() + scaleIn(initialScale = 0.92f),
         exit = fadeOut() + scaleOut(targetScale = 0.92f)
     ) {
-        Box(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = animatedScrimAlpha))
-                .clickable {
-                    if (draggingApp == null) {
-                        onDismiss()
-                    }
-                },
-            contentAlignment = Alignment.BottomStart
-        ) {
-            // Hiển thị lưới ô đứt nét & ô định vị khi kéo từ Drawer ra Desktop
-            if (draggingApp != null && isDraggingOutside && !isOverTaskbar) {
-                Box(modifier = Modifier.fillMaxSize()) {
-                    for (c in 0 until cols) {
-                        for (r in 0 until rows) {
-                            Box(
-                                modifier = Modifier
-                                    .offset {
-                                        IntOffset(
-                                            (padXPx + c * cellWidthPx + with(density) { 4.dp.toPx() }).toInt(),
-                                            (padYPx + r * cellHeightPx + with(density) { 4.dp.toPx() }).toInt()
-                                        )
-                                    }
-                                    .size(88.dp, 96.dp)
-                                    .border(
-                                        width = 1.dp,
-                                        color = Color.White.copy(alpha = 0.16f),
-                                        shape = RoundedCornerShape(18.dp)
-                                    )
-                            )
-                        }
-                    }
-
-                    if (targetCell != null) {
-                        val indX = padXPx + targetCell.first * cellWidthPx + with(density) { 4.dp.toPx() }
-                        val indY = padYPx + targetCell.second * cellHeightPx + with(density) { 4.dp.toPx() }
-                        Box(
-                            modifier = Modifier
-                                .offset { IntOffset(indX.toInt(), indY.toInt()) }
-                                .size(88.dp, 96.dp)
-                                .background(Color(120, 170, 255).copy(alpha = 0.20f), RoundedCornerShape(18.dp))
-                                .border(2.dp, Color(120, 170, 255).copy(alpha = 0.95f), RoundedCornerShape(18.dp))
-                        )
-                    }
+                .onGloballyPositioned { coords ->
+                    containerRootOffset = coords.positionInRoot()
                 }
+        ) {
+            val containerWidthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+            val containerHeightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+            val taskbarHeightPx = with(density) { 56.dp.toPx() }
+            val desktopOuterPadPx = with(density) { 12.dp.toPx() }
+
+            val gridMetrics = remember(
+                configuration.screenWidthDp,
+                iconSize,
+                iconLabelSize,
+                containerWidthPx,
+                containerHeightPx
+            ) {
+                computeDesktopGridMetrics(
+                    screenWidthDp = configuration.screenWidthDp.toFloat(),
+                    iconSize = iconSize,
+                    iconLabelSize = iconLabelSize,
+                    density = density,
+                    gridContainerWidthPx = (containerWidthPx - desktopOuterPadPx * 2f).coerceAtLeast(1f),
+                    gridContainerHeightPx = (containerHeightPx - taskbarHeightPx - desktopOuterPadPx * 2f).coerceAtLeast(1f)
+                )
             }
+
+            val isOverTaskbar = draggingApp != null && dragPosition.y >= (containerHeightPx - taskbarHeightPx - with(density) { 8.dp.toPx() })
+            val drawerWidthPx = with(density) { 520.dp.toPx() }.coerceAtMost(containerWidthPx * 0.92f)
+            val drawerHeightPx = with(density) { 620.dp.toPx() }.coerceAtMost(containerHeightPx * 0.78f)
+            val drawerStartX = with(density) { 16.dp.toPx() }
+            val drawerBottomMargin = with(density) { 64.dp.toPx() }
+            val isDraggingOutside = if (draggingApp == null) {
+                false
+            } else {
+                dragPosition.x > (drawerStartX + drawerWidthPx + 16f) ||
+                    dragPosition.y < (containerHeightPx - drawerBottomMargin - drawerHeightPx - 16f)
+            }
+
+            val targetCell = if (isOverTaskbar || !isDraggingOutside || dragPosition == Offset.Zero) {
+                null
+            } else {
+                val localX = dragPosition.x - desktopOuterPadPx - gridMetrics.padXPx
+                val localY = dragPosition.y - desktopOuterPadPx - gridMetrics.padYPx
+                val c = floor(localX / gridMetrics.cellWidthPx).toInt()
+                val r = floor(localY / gridMetrics.cellHeightPx).toInt()
+                if (c in 0 until gridMetrics.cols && r in 0 until gridMetrics.rows) Pair(c, r) else null
+            }
+
+            val animatedDrawerAlpha by animateFloatAsState(
+                targetValue = when {
+                    draggingApp == null -> 1f
+                    isDraggingOutside -> 0.08f
+                    else -> 0.85f
+                },
+                animationSpec = tween(durationMillis = 180),
+                label = "drawerAlpha"
+            )
+
+            val animatedScrimAlpha by animateFloatAsState(
+                targetValue = when {
+                    draggingApp == null -> 0.45f
+                    isDraggingOutside -> 0.02f
+                    else -> 0.25f
+                },
+                animationSpec = tween(durationMillis = 180),
+                label = "scrimAlpha"
+            )
+
+            val currentIsOverTaskbar by rememberUpdatedState(isOverTaskbar)
+            val currentIsDraggingOutside by rememberUpdatedState(isDraggingOutside)
+            val currentTargetCell by rememberUpdatedState(targetCell)
+            val currentDragPos by rememberUpdatedState(dragPosition)
+            val currentMetrics by rememberUpdatedState(gridMetrics)
+            val currentContainerW by rememberUpdatedState(containerWidthPx)
+            val currentContainerH by rememberUpdatedState(containerHeightPx)
+            val currentContainerRootOffset by rememberUpdatedState(containerRootOffset)
+
+            // Lớp nền & khung Ngăn kéo căn BottomStart riêng biệt
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = animatedScrimAlpha))
+                    .clickable {
+                        if (draggingApp == null) {
+                            onDismiss()
+                        }
+                    },
+                contentAlignment = Alignment.BottomStart
+            ) {
 
             // Start Menu / Ngăn kéo ứng dụng phong cách Open Android DeX
             Surface(
@@ -340,7 +347,7 @@ fun AppDrawerOverlay(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(12.dp))
                                         .onGloballyPositioned { coords ->
-                                            itemCoords[app.packageName] = coords.positionInRoot()
+                                            itemCoords[app.packageName] = coords.positionInRoot() - currentContainerRootOffset
                                         }
                                         .pointerInput(app.packageName) {
                                             awaitPointerEventScope {
@@ -356,8 +363,8 @@ fun AppDrawerOverlay(
                                             detectDragGesturesAfterLongPress(
                                                 onDragStart = { offset ->
                                                     draggingApp = app
-                                                    val startRoot = itemCoords[app.packageName] ?: Offset.Zero
-                                                    dragPosition = startRoot + offset
+                                                    val startLocal = itemCoords[app.packageName] ?: Offset.Zero
+                                                    dragPosition = startLocal + offset
                                                     totalDragDistance = 0f
                                                     dragVelocityX = 0f
                                                     onStartDragIcon(app, offset)
@@ -370,33 +377,45 @@ fun AppDrawerOverlay(
                                                     onDragIconMove(dragAmount)
                                                 },
                                                 onDragEnd = {
+                                                    val overTaskbar = currentIsOverTaskbar
+                                                    val outsideDrawer = currentIsDraggingOutside
+                                                    val dropCell = currentTargetCell
+                                                    val dropPos = currentDragPos
+                                                    val wPx = currentContainerW
+                                                    val hPx = currentContainerH
+
                                                     if (totalDragDistance < 20f) {
+                                                        draggingApp = null
                                                         contextMenuApp = app
-                                                    } else if (isOverTaskbar) {
+                                                    } else if (overTaskbar) {
+                                                        draggingApp = null
                                                         scope.launch {
                                                             appRepository.pinToTaskbar(app.packageName)
                                                         }
                                                         Toast.makeText(context, "Đã ghim ${app.label} vào Taskbar", Toast.LENGTH_SHORT).show()
                                                         onDragIconEnd()
                                                         onDismiss()
-                                                    } else {
+                                                    } else if (outsideDrawer) {
+                                                        draggingApp = null
                                                         scope.launch {
-                                                            appRepository.pinToDesktop(app.packageName)
-                                                            if (targetCell != null && screenWidthPx > 0 && screenHeightPx > 0) {
-                                                                val dropX = (padXPx + targetCell.first * cellWidthPx + 10f) / screenWidthPx
-                                                                val dropY = (padYPx + targetCell.second * cellHeightPx + 10f) / screenHeightPx
-                                                                appRepository.saveDesktopAppPosition(app.packageName, dropX.coerceIn(0.04f, 0.90f), dropY.coerceIn(0.04f, 0.86f))
-                                                            } else if (screenWidthPx > 0 && screenHeightPx > 0) {
-                                                                val dropX = (dragPosition.x / screenWidthPx).coerceIn(0.05f, 0.92f)
-                                                                val dropY = (dragPosition.y / screenHeightPx).coerceIn(0.05f, 0.88f)
-                                                                appRepository.saveDesktopAppPosition(app.packageName, dropX, dropY)
+                                                            appRepository.pinToDesktop(
+                                                                packageName = app.packageName,
+                                                                targetCol = dropCell?.first,
+                                                                targetRow = dropCell?.second
+                                                            )
+                                                            if (wPx > 0 && hPx > 0) {
+                                                                val fx = (dropPos.x / wPx).coerceIn(0.04f, 0.90f)
+                                                                val fy = (dropPos.y / hPx).coerceIn(0.04f, 0.86f)
+                                                                appRepository.saveDesktopAppPosition(app.packageName, fx, fy)
                                                             }
                                                         }
                                                         Toast.makeText(context, "Đã đặt ${app.label} vào Màn hình chính", Toast.LENGTH_SHORT).show()
                                                         onDragIconEnd()
                                                         onDismiss()
+                                                    } else {
+                                                        draggingApp = null
+                                                        onDragIconEnd()
                                                     }
-                                                    draggingApp = null
                                                     totalDragDistance = 0f
                                                     dragVelocityX = 0f
                                                 },
@@ -469,7 +488,7 @@ fun AppDrawerOverlay(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            text = if (isFreeformLaunchMode) "Chế độ: Cửa sổ nổi • Chấm xanh: đã ghim" else "Chế độ: Toàn màn • Chấm xanh: đã ghim",
+                            text = "Nhấn giữ để kéo ra Desktop hoặc Taskbar • Chấm xanh: đã ghim",
                             color = Color.White.copy(alpha = 0.6f),
                             fontSize = 11.sp,
                             maxLines = 1,
@@ -511,85 +530,102 @@ fun AppDrawerOverlay(
                     }
                 }
             }
+            }
 
-            // Preview icon nổi bám theo ngón tay khi kéo từ Ngăn kéo
-            if (draggingApp != null) {
-                val dragIconBitmap = remember(draggingApp!!.packageName) {
-                    appRepository.getAppIconBitmap(draggingApp!!.packageName)
+            // Lớp lưới định vị & icon nổi bám theo ngón tay (căn TopStart khớp 1:1 với DesktopScreen)
+            if (draggingApp != null && isDraggingOutside && !isOverTaskbar) {
+                Box(modifier = Modifier.fillMaxSize().zIndex(80f)) {
+                    for (c in 0 until gridMetrics.cols) {
+                        for (r in 0 until gridMetrics.rows) {
+                            Box(
+                                modifier = Modifier
+                                    .offset {
+                                        IntOffset(
+                                            (desktopOuterPadPx + gridMetrics.padXPx + c * gridMetrics.cellWidthPx + with(density) { 4.dp.toPx() }).toInt(),
+                                            (desktopOuterPadPx + gridMetrics.padYPx + r * gridMetrics.cellHeightPx + with(density) { 4.dp.toPx() }).toInt()
+                                        )
+                                    }
+                                    .size((gridMetrics.effectiveIconSize + 24).dp, (gridMetrics.effectiveIconSize + 40).dp)
+                                    .border(
+                                        width = 1.dp,
+                                        color = Color.White.copy(alpha = 0.16f),
+                                        shape = RoundedCornerShape(18.dp)
+                                    )
+                            )
+                        }
+                    }
+
+                    if (targetCell != null) {
+                        val indX = desktopOuterPadPx + gridMetrics.padXPx + targetCell.first * gridMetrics.cellWidthPx + with(density) { 4.dp.toPx() }
+                        val indY = desktopOuterPadPx + gridMetrics.padYPx + targetCell.second * gridMetrics.cellHeightPx + with(density) { 4.dp.toPx() }
+                        Box(
+                            modifier = Modifier
+                                .offset { IntOffset(indX.toInt(), indY.toInt()) }
+                                .size((gridMetrics.effectiveIconSize + 24).dp, (gridMetrics.effectiveIconSize + 40).dp)
+                                .background(Color(120, 170, 255).copy(alpha = 0.22f), RoundedCornerShape(18.dp))
+                                .border(2.dp, Color(120, 170, 255), RoundedCornerShape(18.dp))
+                        )
+                    }
                 }
-                Surface(
+            }
+
+            // Preview icon nổi gọn gàng bám ngón tay (không còn thẻ hộp thoại vướng tầm nhìn)
+            if (draggingApp != null) {
+                val appDragged = draggingApp!!
+                val dragIconBitmap = remember(appDragged.packageName) {
+                    appRepository.getAppIconBitmap(appDragged.packageName)
+                }
+                val ghostHalfPx = with(density) { (gridMetrics.effectiveIconSize / 2 + 12).dp.toPx() }
+                Box(
                     modifier = Modifier
                         .offset {
                             IntOffset(
-                                (dragPosition.x - 54.dp.toPx()).toInt(),
-                                (dragPosition.y - 70.dp.toPx()).toInt()
+                                (dragPosition.x - ghostHalfPx).toInt(),
+                                (dragPosition.y - ghostHalfPx).toInt()
                             )
                         }
                         .zIndex(100f)
                         .graphicsLayer {
-                            scaleX = 1.16f
-                            scaleY = 1.16f
+                            scaleX = 1.14f
+                            scaleY = 1.14f
                             rotationZ = animatedTilt
-                            shadowElevation = 24.dp.toPx()
+                            shadowElevation = 22.dp.toPx()
                         }
-                        .clip(RoundedCornerShape(18.dp)),
-                    color = Color(0xEE1E2436),
-                    shadowElevation = 24.dp,
-                    border = BorderStroke(
-                        2.dp,
-                        if (isOverTaskbar) Color(0xFF00FF88) else Color(0xFF78AAFF)
-                    )
+                        .width((gridMetrics.effectiveIconSize + 24).dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Color(0xE61E2436))
+                        .border(
+                            width = 2.dp,
+                            color = if (isOverTaskbar) Color(0xFF00FF88) else Color(0xFF78AAFF),
+                            shape = RoundedCornerShape(16.dp)
+                        )
+                        .padding(8.dp),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         if (dragIconBitmap != null) {
                             Image(
                                 bitmap = dragIconBitmap,
-                                contentDescription = draggingApp!!.label,
-                                modifier = Modifier.size(54.dp)
+                                contentDescription = appDragged.label,
+                                modifier = Modifier.size(gridMetrics.effectiveIconSize.dp)
                             )
                         } else {
                             Box(
                                 modifier = Modifier
-                                    .size(54.dp)
+                                    .size(gridMetrics.effectiveIconSize.dp)
                                     .background(Color.Gray, RoundedCornerShape(12.dp))
                             )
                         }
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = draggingApp!!.label,
+                            text = appDragged.label,
                             color = Color.White,
-                            fontSize = 12.sp,
+                            fontSize = gridMetrics.effectiveLabelSize.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center
                         )
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(
-                                Icons.Default.PushPin,
-                                contentDescription = null,
-                                tint = if (isOverTaskbar) Color(0xFF00FF88) else Color(0xFF78AAFF),
-                                modifier = Modifier.size(12.dp)
-                            )
-                            Text(
-                                text = when {
-                                    isOverTaskbar -> "Thả vào Taskbar để ghim"
-                                    isDraggingOutside -> "Thả vào ô lưới Desktop"
-                                    else -> "Kéo ra Desktop hoặc Taskbar"
-                                },
-                                color = if (isOverTaskbar) Color(0xFF00FF88) else Color(0xFF78AAFF),
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
                     }
                 }
             }

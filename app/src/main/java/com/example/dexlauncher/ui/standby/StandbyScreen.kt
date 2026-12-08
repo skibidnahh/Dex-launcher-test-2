@@ -15,7 +15,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
@@ -37,6 +36,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -50,10 +50,12 @@ import com.example.dexlauncher.ui.settings.ComposeColorPicker
 import com.example.dexlauncher.ui.wallpaper.WallpaperBackground
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.File
 import java.io.FileOutputStream
 import kotlin.math.abs
+import kotlin.math.hypot
 
 private val OneUiBlue = Color(0xFF3E91FF)
 private val OneUiPanelGlass = Color(0xE81B252E)
@@ -67,17 +69,13 @@ fun StandbyScreen(
     onOpenSettings: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
     val coroutineScope = rememberCoroutineScope()
     val offsetYAnimatable = remember { Animatable(0f) }
 
     var isEditMode by remember { mutableStateOf(false) }
     var activeTab by remember { mutableIntStateOf(0) } // 0: Font và màu, 1: Phong cách
-
-    // Trạng thái giữ 5 giây để mở chế độ chỉnh sửa
-    var isHoldingToEdit by remember { mutableStateOf(false) }
-    var holdCompleted by remember { mutableStateOf(false) }
-    var showQuickHint by remember { mutableStateOf(false) }
 
     // Trạng thái cục bộ khi chỉnh sửa
     var localOffsetX by remember(settings.clockOffsetX) { mutableFloatStateOf(settings.clockOffsetX) }
@@ -162,13 +160,6 @@ fun StandbyScreen(
         offsetYAnimatable.snapTo(0f)
     }
 
-    LaunchedEffect(showQuickHint) {
-        if (showQuickHint) {
-            delay(2500L)
-            showQuickHint = false
-        }
-    }
-
     val previewSettings = settings.copy(
         clockOffsetX = localOffsetX,
         clockOffsetY = localOffsetY,
@@ -193,6 +184,8 @@ fun StandbyScreen(
     ) {
         val screenHeightPx = constraints.maxHeight.toFloat()
         val dismissThreshold = screenHeightPx * 0.22f
+        val holdTolerancePx = with(density) { 28.dp.toPx() }
+        val dragSlopPx = with(density) { 14.dp.toPx() }
 
         Box(
             modifier = Modifier
@@ -200,71 +193,79 @@ fun StandbyScreen(
                 .then(
                     if (!isEditMode) {
                         Modifier
-                            // Giữ 5 giây để vào chế độ chỉnh sửa màn hình chờ (không hiện khung đếm ngược)
-                            .pointerInput(Unit) {
+                            // Một gesture duy nhất: giữ >= 5 giây mở chế độ chỉnh sửa, vuốt lên mượt để mở khóa
+                            .pointerInput(screenHeightPx, holdTolerancePx, dragSlopPx) {
                                 awaitEachGesture {
                                     val down = awaitFirstDown(requireUnconsumed = false)
-                                    isHoldingToEdit = true
-                                    holdCompleted = false
+                                    var holdCancelled = false
+                                    var enteredEdit = false
+                                    var isDraggingUnlock = false
 
                                     val holdJob = coroutineScope.launch {
                                         delay(5000L)
-                                        if (isHoldingToEdit) {
-                                            holdCompleted = true
-                                            isHoldingToEdit = false
+                                        if (isActive && !holdCancelled && !isDraggingUnlock) {
+                                            enteredEdit = true
                                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            offsetYAnimatable.snapTo(0f)
                                             isEditMode = true
                                         }
                                     }
 
-                                    var dragDistance: Float
-                                    var isPointerUp = false
-
                                     try {
-                                        do {
+                                        while (true) {
                                             val event = awaitPointerEvent()
                                             val pointer = event.changes.firstOrNull { it.id == down.id }
-                                            if (pointer == null || !pointer.pressed) {
-                                                isPointerUp = true
+                                            if (pointer == null || !pointer.pressed || enteredEdit) {
                                                 break
                                             }
-                                            val diff = pointer.position - down.position
-                                            dragDistance = abs(diff.y) + abs(diff.x)
-                                            if (dragDistance > 25f) {
-                                                isHoldingToEdit = false
-                                                holdJob.cancel()
-                                                break
-                                            }
-                                        } while (!isPointerUp && !isEditMode)
-                                    } finally {
-                                        if (isHoldingToEdit && !holdCompleted) {
-                                            showQuickHint = true
-                                        }
-                                        isHoldingToEdit = false
-                                        holdJob.cancel()
-                                    }
-                                }
-                            }
-                            // Vuốt dọc mở khóa
-                            .pointerInput(screenHeightPx) {
-                                detectVerticalDragGestures(
-                                    onVerticalDrag = { change, dragAmount ->
-                                        change.consume()
-                                        coroutineScope.launch {
-                                            val newOffset = (offsetYAnimatable.value + dragAmount).coerceAtMost(0f)
-                                            offsetYAnimatable.snapTo(newOffset)
-                                        }
-                                    },
-                                    onDragEnd = {
-                                        coroutineScope.launch {
-                                            val currentOffset = offsetYAnimatable.value
-                                            if (-currentOffset >= dismissThreshold) {
-                                                offsetYAnimatable.animateTo(
-                                                    targetValue = -screenHeightPx,
-                                                    animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing)
-                                                )
-                                                StandbyStateManager.isInStandby = false
+                                            val delta = pointer.position - down.position
+                                            val movedDist = hypot(delta.x, delta.y)
+
+                                            if (!isDraggingUnlock) {
+                                                if (movedDist > holdTolerancePx) {
+                                                    holdCancelled = true
+                                                    holdJob.cancel()
+                                                    if (-delta.y > abs(delta.x) && abs(delta.y) > dragSlopPx) {
+                                                        isDraggingUnlock = true
+                                                        pointer.consume()
+                                                        val clampedY = delta.y.coerceAtMost(0f)
+                                                        coroutineScope.launch {
+                                                            offsetYAnimatable.snapTo(clampedY)
+                                                        }
+                                                    }
+                                                }
                                             } else {
+                                                pointer.consume()
+                                                val clampedY = delta.y.coerceAtMost(0f)
+                                                coroutineScope.launch {
+                                                    offsetYAnimatable.snapTo(clampedY)
+                                                }
+                                            }
+                                        }
+                                    } finally {
+                                        holdCancelled = true
+                                        holdJob.cancel()
+                                        if (isDraggingUnlock && !enteredEdit) {
+                                            coroutineScope.launch {
+                                                val currentOffset = offsetYAnimatable.value
+                                                if (-currentOffset >= dismissThreshold) {
+                                                    offsetYAnimatable.animateTo(
+                                                        targetValue = -screenHeightPx,
+                                                        animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing)
+                                                    )
+                                                    StandbyStateManager.isInStandby = false
+                                                } else {
+                                                    offsetYAnimatable.animateTo(
+                                                        targetValue = 0f,
+                                                        animationSpec = spring(
+                                                            dampingRatio = Spring.DampingRatioMediumBouncy,
+                                                            stiffness = Spring.StiffnessLow
+                                                        )
+                                                    )
+                                                }
+                                            }
+                                        } else if (!enteredEdit && offsetYAnimatable.value != 0f) {
+                                            coroutineScope.launch {
                                                 offsetYAnimatable.animateTo(
                                                     targetValue = 0f,
                                                     animationSpec = spring(
@@ -274,19 +275,8 @@ fun StandbyScreen(
                                                 )
                                             }
                                         }
-                                    },
-                                    onDragCancel = {
-                                        coroutineScope.launch {
-                                            offsetYAnimatable.animateTo(
-                                                targetValue = 0f,
-                                                animationSpec = spring(
-                                                    dampingRatio = Spring.DampingRatioMediumBouncy,
-                                                    stiffness = Spring.StiffnessLow
-                                                )
-                                            )
-                                        }
                                     }
-                                )
+                                }
                             }
                             .graphicsLayer {
                                 translationY = offsetYAnimatable.value
@@ -314,49 +304,8 @@ fun StandbyScreen(
                 },
                 onScaleChanged = { newScale ->
                     localScale = newScale
-                },
-                onClick = {
-                    if (!isEditMode) {
-                        showQuickHint = true
-                    }
                 }
             )
-
-            // Gợi ý chạm nhanh
-            AnimatedVisibility(
-                visible = showQuickHint && !isEditMode && !isHoldingToEdit,
-                enter = fadeIn() + slideInVertically(initialOffsetY = { -30 }),
-                exit = fadeOut() + slideOutVertically(targetOffsetY = { -30 }),
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .statusBarsPadding()
-                    .padding(top = 20.dp)
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(22.dp),
-                    color = Color(0xD91B252E),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f))
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.TouchApp,
-                            contentDescription = null,
-                            tint = OneUiBlue,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Text(
-                            text = "Nhấn giữ 5 giây để chỉnh sửa màn hình chờ",
-                            color = Color.White,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium
-                        )
-                    }
-                }
-            }
 
             // Biểu tượng vân tay & gợi ý mở khóa ở đáy
             if (!isEditMode) {
@@ -397,12 +346,14 @@ fun StandbyScreen(
                         )
                     }
 
-                    Text(
-                        text = "Chạm hoặc vuốt lên để mở khóa",
-                        color = Color.White.copy(alpha = 0.72f),
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.Normal
-                    )
+                    if (settings.clockShowSwipeUp) {
+                        Text(
+                            text = "Chạm hoặc vuốt lên để mở khóa",
+                            color = Color.White.copy(alpha = 0.72f),
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Normal
+                        )
+                    }
                 }
             }
 

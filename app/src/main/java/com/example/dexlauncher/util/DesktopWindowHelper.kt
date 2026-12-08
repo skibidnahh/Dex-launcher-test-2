@@ -10,6 +10,7 @@ import android.hardware.display.DisplayManager
 import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.net.wifi.WifiManager
 import android.os.BatteryManager
 import android.os.Build
 import android.provider.Settings
@@ -18,7 +19,9 @@ import android.widget.Toast
 import com.example.dexlauncher.DeXApplication
 import com.example.dexlauncher.shizuku.ShizukuManager
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import java.net.Inet4Address
 
 enum class DesktopLaunchMode(val label: String) {
     FREEFORM("Cửa sổ nổi"),
@@ -43,6 +46,16 @@ data class SystemTelemetry(
     val volumePct: Float,
     val isMuted: Boolean,
     val externalDisplayCount: Int
+)
+
+data class WifiDetailInfo(
+    val isWifiEnabled: Boolean,
+    val isConnected: Boolean,
+    val ssid: String,
+    val ipAddress: String,
+    val linkSpeedMbps: Int,
+    val frequencyMhz: Int,
+    val signalLevel: Int
 )
 
 object DesktopWindowHelper {
@@ -325,6 +338,92 @@ object DesktopWindowHelper {
             openDisplaySettings(context)
             current
         }
+    }
+
+    fun readWifiDetails(context: Context): WifiDetailInfo {
+        val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        val isWifiEnabled = try { wm?.isWifiEnabled == true } catch (_: Exception) { false }
+        val activeNetwork = try { cm?.activeNetwork } catch (_: Exception) { null }
+        val caps = try { if (activeNetwork != null) cm?.getNetworkCapabilities(activeNetwork) else null } catch (_: Exception) { null }
+        val isConnected = caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+
+        var ssid = ""
+        var linkSpeed = 0
+        var frequency = 0
+        var signalLevel = 0
+        var ipAddress = ""
+
+        try {
+            @Suppress("DEPRECATION")
+            val info = wm?.connectionInfo
+            if (info != null) {
+                val rawSsid = info.ssid?.trim()?.removePrefix("\"")?.removeSuffix("\"") ?: ""
+                if (rawSsid.isNotBlank() && !rawSsid.equals("<unknown ssid>", ignoreCase = true)) {
+                    ssid = rawSsid
+                }
+                linkSpeed = info.linkSpeed.coerceAtLeast(0)
+                frequency = info.frequency.coerceAtLeast(0)
+                signalLevel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    wm.calculateSignalLevel(info.rssi).coerceIn(0, 4)
+                } else {
+                    @Suppress("DEPRECATION")
+                    WifiManager.calculateSignalLevel(info.rssi, 5).coerceIn(0, 4)
+                }
+                val ipInt = info.ipAddress
+                if (ipInt != 0) {
+                    ipAddress = String.format(
+                        java.util.Locale.US,
+                        "%d.%d.%d.%d",
+                        ipInt and 0xff,
+                        ipInt shr 8 and 0xff,
+                        ipInt shr 16 and 0xff,
+                        ipInt shr 24 and 0xff
+                    )
+                }
+            }
+        } catch (_: Exception) {}
+
+        if (ipAddress.isBlank() && activeNetwork != null) {
+            try {
+                val linkProps = cm?.getLinkProperties(activeNetwork)
+                val v4 = linkProps?.linkAddresses?.firstOrNull { it.address is Inet4Address }?.address?.hostAddress
+                if (!v4.isNullOrBlank()) ipAddress = v4
+            } catch (_: Exception) {}
+        }
+
+        return WifiDetailInfo(
+            isWifiEnabled = isWifiEnabled,
+            isConnected = isConnected,
+            ssid = ssid,
+            ipAddress = ipAddress,
+            linkSpeedMbps = linkSpeed,
+            frequencyMhz = frequency,
+            signalLevel = signalLevel
+        )
+    }
+
+    suspend fun toggleWifiInLauncher(
+        context: Context,
+        shizukuManager: ShizukuManager?,
+        enable: Boolean
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (shizukuManager?.isConnected() == true) {
+            try {
+                val cmd = if (enable) "svc wifi enable" else "svc wifi disable"
+                shizukuManager.executeShell(cmd)
+                delay(350L)
+                return@withContext true
+            } catch (_: Exception) {}
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            try {
+                val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                @Suppress("DEPRECATION")
+                return@withContext wm?.setWifiEnabled(enable) == true
+            } catch (_: Exception) {}
+        }
+        false
     }
 
     fun openInternetPanel(context: Context) {

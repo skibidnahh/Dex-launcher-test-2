@@ -67,8 +67,49 @@ import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.*
 import kotlin.math.abs
+import kotlin.math.floor
 
 data class GridCellPos(val c: Int, val r: Int)
+
+data class DesktopGridMetrics(
+    val effectiveIconSize: Int,
+    val effectiveLabelSize: Int,
+    val cellWidthPx: Float,
+    val cellHeightPx: Float,
+    val padXPx: Float,
+    val padYPx: Float,
+    val cols: Int,
+    val rows: Int
+)
+
+fun computeDesktopGridMetrics(
+    screenWidthDp: Float,
+    iconSize: Int,
+    iconLabelSize: Int,
+    density: androidx.compose.ui.unit.Density,
+    gridContainerWidthPx: Float,
+    gridContainerHeightPx: Float
+): DesktopGridMetrics {
+    val scaleFactor = (screenWidthDp / 800f).coerceIn(0.85f, 1.40f)
+    val effectiveIconSize = (iconSize * scaleFactor).toInt().coerceIn(44, 96)
+    val effectiveLabelSize = (iconLabelSize * scaleFactor).toInt().coerceIn(10, 15)
+    val cellWidthPx = with(density) { (effectiveIconSize + 32).dp.toPx() }
+    val cellHeightPx = with(density) { (effectiveIconSize + 48).dp.toPx() }
+    val padXPx = with(density) { 12.dp.toPx() }
+    val padYPx = with(density) { 12.dp.toPx() }
+    val cols = ((gridContainerWidthPx - padXPx * 2) / cellWidthPx).toInt().coerceAtLeast(1)
+    val rows = ((gridContainerHeightPx - padYPx * 2) / cellHeightPx).toInt().coerceAtLeast(1)
+    return DesktopGridMetrics(
+        effectiveIconSize = effectiveIconSize,
+        effectiveLabelSize = effectiveLabelSize,
+        cellWidthPx = cellWidthPx,
+        cellHeightPx = cellHeightPx,
+        padXPx = padXPx,
+        padYPx = padYPx,
+        cols = cols,
+        rows = rows
+    )
+}
 
 // Thuật toán tính toán dạt ô (Plan for Grid Reordering) tương tự mẫu nguyên bản:
 // Khi rê đè lên ô đã có ứng dụng, sau thời gian ngắn (dwell), các ô xung quanh sẽ dồn
@@ -238,39 +279,91 @@ fun DesktopScreen(
         val containerWidthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
         val containerHeightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
 
-        // Tính toán các thông số lưới (Cell Width, Height, Cols, Rows)
-        val cellWidthPx = with(density) { (effectiveIconSize + 32).dp.toPx() }
-        val cellHeightPx = with(density) { (effectiveIconSize + 48).dp.toPx() }
-        val padXPx = with(density) { 12.dp.toPx() }
-        val padYPx = with(density) { 12.dp.toPx() }
+        val gridMetrics = computeDesktopGridMetrics(
+            screenWidthDp = screenWidthDp,
+            iconSize = iconSize,
+            iconLabelSize = iconLabelSize,
+            density = density,
+            gridContainerWidthPx = containerWidthPx,
+            gridContainerHeightPx = containerHeightPx
+        )
+        val cellWidthPx = gridMetrics.cellWidthPx
+        val cellHeightPx = gridMetrics.cellHeightPx
+        val padXPx = gridMetrics.padXPx
+        val padYPx = gridMetrics.padYPx
+        val cols = gridMetrics.cols
+        val rows = gridMetrics.rows
 
-        val cols = remember(containerWidthPx, cellWidthPx, padXPx) {
-            ((containerWidthPx - padXPx * 2) / cellWidthPx).toInt().coerceAtLeast(1)
-        }
-        val rows = remember(containerHeightPx, cellHeightPx, padYPx) {
-            ((containerHeightPx - padYPx * 2) / cellHeightPx).toInt().coerceAtLeast(1)
-        }
+        // Đồng bộ và giữ nguyên tọa độ ô lưới đã lưu cho từng ứng dụng (không ép dồn lại về 0..N)
+        LaunchedEffect(localApps, cols, rows, currentLayoutMode) {
+            if (currentLayoutMode == "freeform") return@LaunchedEffect
+            val savedCells = appRepository.getDesktopGridCells()
+            val result = mutableMapOf<String, GridCellPos>()
+            val occupied = HashSet<Pair<Int, Int>>()
 
-        // Đồng bộ ô lưới ban đầu cho từng ứng dụng
-        LaunchedEffect(localApps, cols, rows) {
-            val initial = mutableMapOf<String, GridCellPos>()
-            localApps.forEachIndexed { index, app ->
-                val c = (index / rows).coerceIn(0, cols - 1)
-                val r = (index % rows).coerceIn(0, rows - 1)
-                initial[app.packageName] = GridCellPos(c, r)
+            localApps.forEach { app ->
+                val saved = savedCells[app.packageName]
+                if (saved != null && saved.first in 0 until cols && saved.second in 0 until rows) {
+                    val pair = Pair(saved.first, saved.second)
+                    if (occupied.add(pair)) {
+                        result[app.packageName] = GridCellPos(saved.first, saved.second)
+                    }
+                }
             }
-            placedGridCells = initial
-            plannedGridCells = initial
+
+            var changed = false
+            localApps.forEach { app ->
+                if (!result.containsKey(app.packageName)) {
+                    changed = true
+                    var found: GridCellPos? = null
+                    outer@ for (c in 0 until cols) {
+                        for (r in 0 until rows) {
+                            val pair = Pair(c, r)
+                            if (occupied.add(pair)) {
+                                found = GridCellPos(c, r)
+                                break@outer
+                            }
+                        }
+                    }
+                    result[app.packageName] = found ?: GridCellPos(0, 0)
+                }
+            }
+
+            val persistedPairs = result.mapValues { Pair(it.value.c, it.value.r) }
+            if (changed || savedCells.keys != persistedPairs.keys) {
+                appRepository.saveDesktopGridCells(persistedPairs)
+            }
+
+            placedGridCells = result
+            if (draggedApp == null) {
+                plannedGridCells = result
+            }
         }
 
         // Nhận diện vùng "Gỡ khỏi màn hình" ở mép trên cùng
         val isDraggingDesktop = draggedApp != null
-        val removeZoneHeightPx = with(density) { 54.dp.toPx() }
-        val isOverRemoveZone = remember(isDraggingDesktop, dragPointerOffset, containerWidthPx, removeZoneHeightPx) {
+        val removeZoneHeightPx = with(density) { 64.dp.toPx() }
+        val removeZoneHalfWidthPx = with(density) { 150.dp.toPx() }
+        val isOverRemoveZone = remember(isDraggingDesktop, dragPointerOffset, containerWidthPx, removeZoneHeightPx, removeZoneHalfWidthPx) {
             if (!isDraggingDesktop) false
-            else dragPointerOffset.y <= (removeZoneHeightPx + 16f) &&
-                 abs(dragPointerOffset.x - containerWidthPx / 2f) <= with(density) { 140.dp.toPx() }
+            else dragPointerOffset.y <= removeZoneHeightPx &&
+                 abs(dragPointerOffset.x - containerWidthPx / 2f) <= removeZoneHalfWidthPx
         }
+
+        val currentCols by rememberUpdatedState(cols)
+        val currentRows by rememberUpdatedState(rows)
+        val currentCellW by rememberUpdatedState(cellWidthPx)
+        val currentCellH by rememberUpdatedState(cellHeightPx)
+        val currentPadX by rememberUpdatedState(padXPx)
+        val currentPadY by rememberUpdatedState(padYPx)
+        val currentContainerW by rememberUpdatedState(containerWidthPx)
+        val currentContainerH by rememberUpdatedState(containerHeightPx)
+        val currentIsOverRemoveZone by rememberUpdatedState(isOverRemoveZone)
+        val currentHoverCellState by rememberUpdatedState(currentHoverCell)
+        val currentHoverFolderState by rememberUpdatedState(hoverTargetFolderId)
+        val currentHoverAppState by rememberUpdatedState(hoverTargetAppPkg)
+        val currentPlacedGridCells by rememberUpdatedState(placedGridCells)
+        val currentFreeformPositions by rememberUpdatedState(freeformPositions)
 
         val animatedTilt by animateFloatAsState(
             targetValue = (dragVelocityX * 0.15f).coerceIn(-13f, 13f),
@@ -278,15 +371,30 @@ fun DesktopScreen(
             label = "ghostTilt"
         )
         val animatedGhostScale by animateFloatAsState(
-            targetValue = if (isDraggingDesktop) 1.16f else 1.0f,
+            targetValue = if (isDraggingDesktop) 1.14f else 1.0f,
             animationSpec = spring(stiffness = 400f, dampingRatio = 0.65f),
             label = "ghostScale"
         )
+        val removePillScale by animateFloatAsState(
+            targetValue = if (isOverRemoveZone) 1.08f else 1.0f,
+            animationSpec = spring(stiffness = 500f, dampingRatio = 0.75f),
+            label = "removePillScale"
+        )
+        val removePillColor by animateColorAsState(
+            targetValue = if (isOverRemoveZone) Color(0xCCFF4B4B) else Color(0x662B1A1E),
+            animationSpec = tween(durationMillis = 160),
+            label = "removePillColor"
+        )
+        val removePillBorderColor by animateColorAsState(
+            targetValue = if (isOverRemoveZone) Color(0xFFFF7A7A) else Color(0x99FF5A5A),
+            animationSpec = tween(durationMillis = 160),
+            label = "removePillBorder"
+        )
 
-        // Dwell Timer: Khi trỏ lên một ô lưới đã có biểu tượng, sau 110ms thì các biểu tượng khác sẽ dạt ra
-        LaunchedEffect(currentHoverCell, draggedApp) {
+        // Dwell Timer: Khi trỏ lên một ô lưới đã có biểu tượng, sau 130ms thì các biểu tượng khác sẽ dạt ra
+        LaunchedEffect(currentHoverCell, draggedApp, isOverRemoveZone) {
             if (draggedApp != null && currentHoverCell != null && !isOverRemoveZone) {
-                delay(110L)
+                delay(130L)
                 val (planMap, ok) = planForGrid(
                     currentPlaced = placedGridCells,
                     excludePkg = draggedApp?.packageName,
@@ -297,20 +405,22 @@ fun DesktopScreen(
                 if (ok) {
                     plannedGridCells = planMap
                 }
-            } else if (draggedApp != null && currentHoverCell == null) {
+            } else if (draggedApp != null && (currentHoverCell == null || isOverRemoveZone)) {
                 plannedGridCells = placedGridCells.filterKeys { it != draggedApp?.packageName }
             }
         }
 
         // --- 1. RENDER CÁC WIDGET MÀN HÌNH CHÍNH (FEATURE 18) ---
         widgets.forEach { widgetItem ->
-            DesktopWidgetContainer(
-                widgetItem = widgetItem,
-                containerWidthPx = containerWidthPx,
-                containerHeightPx = containerHeightPx,
-                appRepository = appRepository,
-                onLaunchApp = onLaunchApp
-            )
+            key(widgetItem.id) {
+                DesktopWidgetContainer(
+                    widgetItem = widgetItem,
+                    containerWidthPx = containerWidthPx,
+                    containerHeightPx = containerHeightPx,
+                    appRepository = appRepository,
+                    onLaunchApp = onLaunchApp
+                )
+            }
         }
 
         // --- 2. LỚP LƯỚI ĐỨT NÉT KHI ĐANG KÉO (GRID LAYER) ---
@@ -364,23 +474,23 @@ fun DesktopScreen(
         // --- 3. VÙNG GỠ KHỎI MÀN HÌNH (REMOVE ZONE) SLIDE-DOWN Ở MÉP TRÊN ---
         AnimatedVisibility(
             visible = isDraggingDesktop,
-            enter = slideInVertically(initialOffsetY = { -it }) + fadeIn(),
-            exit = slideOutVertically(targetOffsetY = { -it }) + fadeOut(),
+            enter = slideInVertically(initialOffsetY = { -it }) + fadeIn(tween(150)),
+            exit = slideOutVertically(targetOffsetY = { -it }) + fadeOut(tween(150)),
             modifier = Modifier.align(Alignment.TopCenter).zIndex(60f)
         ) {
             Surface(
                 modifier = Modifier
                     .padding(top = 8.dp)
-                    .width(220.dp)
+                    .width(228.dp)
                     .height(46.dp)
                     .graphicsLayer {
-                        scaleX = if (isOverRemoveZone) 1.06f else 1.0f
-                        scaleY = if (isOverRemoveZone) 1.06f else 1.0f
+                        scaleX = removePillScale
+                        scaleY = removePillScale
                     },
                 shape = RoundedCornerShape(23.dp),
-                color = if (isOverRemoveZone) Color(0x99FF5A5A) else Color(0x38FF5A5A),
-                border = BorderStroke(1.dp, if (isOverRemoveZone) Color(0xFFFF5A5A) else Color(0x88FF5A5A)),
-                shadowElevation = if (isOverRemoveZone) 16.dp else 6.dp
+                color = removePillColor,
+                border = BorderStroke(1.2.dp, removePillBorderColor),
+                shadowElevation = if (isOverRemoveZone) 14.dp else 4.dp
             ) {
                 Row(
                     modifier = Modifier.fillMaxSize(),
@@ -408,6 +518,7 @@ fun DesktopScreen(
         if (currentLayoutMode == "freeform") {
             // Hiển thị Thư mục (Freeform)
             folders.forEach { folder ->
+                key(folder.id) {
                 val isHovered = hoverTargetFolderId == folder.id
                 val folderW = if (folder.isLarge) (effectiveIconSize * 2 + 36).dp else (effectiveIconSize + 24).dp
                 val folderH = if (folder.isLarge) (effectiveIconSize * 2 + 56).dp else (effectiveIconSize + 36).dp
@@ -456,10 +567,12 @@ fun DesktopScreen(
                         onToggleSize = { appRepository.toggleFolderSize(folder.id) }
                     )
                 }
+                }
             }
 
             // Hiển thị Ứng dụng Desktop tự do
             localApps.forEachIndexed { index, app ->
+                key(app.packageName) {
                 val isBeingDragged = draggedApp?.packageName == app.packageName
                 val isHoverTarget = hoverTargetAppPkg == app.packageName
                 val iconBitmap = remember(app.packageName) {
@@ -513,7 +626,6 @@ fun DesktopScreen(
                                     totalDragDist += dragAmount.getDistance()
                                     dragVelocityX = dragVelocityX * 0.7f + dragAmount.x * 0.3f
 
-                                    // Phát hiện va chạm với Thư mục hoặc App khác để tạo thư mục
                                     var targetFolder: String? = null
                                     for ((fId, rect) in folderBounds) {
                                         if (rect.contains(dragPointerOffset)) {
@@ -533,25 +645,31 @@ fun DesktopScreen(
                                     hoverTargetAppPkg = targetApp
                                 },
                                 onDragEnd = {
+                                    val removeHit = currentIsOverRemoveZone
+                                    val folderHit = currentHoverFolderState
+                                    val appHit = currentHoverAppState
+                                    val wPx = currentContainerW
+                                    val hPx = currentContainerH
+
                                     if (totalDragDist < 20f) {
                                         selectedAppForMenu = app
-                                    } else if (isOverRemoveZone) {
+                                    } else if (removeHit) {
                                         scope.launch { appRepository.unpinFromDesktop(app.packageName) }
                                         Toast.makeText(context, "Đã gỡ ${app.label} khỏi màn hình", Toast.LENGTH_SHORT).show()
-                                    } else if (hoverTargetFolderId != null) {
-                                        appRepository.addAppToFolder(hoverTargetFolderId!!, app.packageName)
+                                    } else if (folderHit != null) {
+                                        appRepository.addAppToFolder(folderHit, app.packageName)
                                         scope.launch { appRepository.unpinFromDesktop(app.packageName) }
-                                    } else if (hoverTargetAppPkg != null) {
-                                        val dropPos = freeformPositions[hoverTargetAppPkg!!] ?: Pair(0.2f, 0.2f)
+                                    } else if (appHit != null) {
+                                        val dropPos = currentFreeformPositions[appHit] ?: Pair(0.2f, 0.2f)
                                         appRepository.createFolder(
-                                            app1 = hoverTargetAppPkg!!,
+                                            app1 = appHit,
                                             app2 = app.packageName,
                                             x = dropPos.first,
                                             y = dropPos.second
                                         )
                                     } else {
-                                        val newX = (dragPointerOffset.x / containerWidthPx).coerceIn(0.02f, 0.90f)
-                                        val newY = (dragPointerOffset.y / containerHeightPx).coerceIn(0.02f, 0.86f)
+                                        val newX = (dragPointerOffset.x / wPx).coerceIn(0.02f, 0.90f)
+                                        val newY = (dragPointerOffset.y / hPx).coerceIn(0.02f, 0.86f)
                                         appRepository.saveDesktopAppPosition(app.packageName, newX, newY)
                                         freeformPositions = appRepository.getDesktopAppPositions()
                                     }
@@ -588,11 +706,13 @@ fun DesktopScreen(
                         isHoverTarget = isHoverTarget
                     )
                 }
+                }
             }
         } else {
             // Chế độ Lưới ô (Grid Layout) theo mẫu: Các icon dạt chỗ mượt mà (Animated Reorder)
             // Hiển thị các thư mục
             folders.forEach { folder ->
+                key(folder.id) {
                 val isHovered = hoverTargetFolderId == folder.id
                 val folderW = if (folder.isLarge) (effectiveIconSize * 2 + 36).dp else (effectiveIconSize + 24).dp
                 val folderH = if (folder.isLarge) (effectiveIconSize * 2 + 56).dp else (effectiveIconSize + 36).dp
@@ -631,10 +751,12 @@ fun DesktopScreen(
                         onToggleSize = { appRepository.toggleFolderSize(folder.id) }
                     )
                 }
+                }
             }
 
             // Hiển thị các ứng dụng trong chế độ Lưới ô có chuyển động mượt mà khi dạt chỗ
             localApps.forEachIndexed { index, app ->
+                key(app.packageName) {
                 val isBeingDragged = draggedApp?.packageName == app.packageName
                 val isHoverTarget = hoverTargetAppPkg == app.packageName
                 val iconBitmap = remember(app.packageName) {
@@ -683,7 +805,7 @@ fun DesktopScreen(
                                     dragPointerOffset = startPos
                                     totalDragDist = 0f
                                     dragVelocityX = 0f
-                                    currentHoverCell = placedGridCells[app.packageName]
+                                    currentHoverCell = currentPlacedGridCells[app.packageName]
                                 },
                                 onDrag = { change, dragAmount ->
                                     change.consume()
@@ -691,12 +813,14 @@ fun DesktopScreen(
                                     totalDragDist += dragAmount.getDistance()
                                     dragVelocityX = dragVelocityX * 0.7f + dragAmount.x * 0.3f
 
-                                    // Xác định ô lưới hover
-                                    val c = ((dragPointerOffset.x - padXPx) / cellWidthPx).toInt()
-                                    val r = ((dragPointerOffset.y - padYPx) / cellHeightPx).toInt()
-                                    currentHoverCell = if (c in 0 until cols && r in 0 until rows) GridCellPos(c, r) else null
+                                    val c = floor((dragPointerOffset.x - currentPadX) / currentCellW).toInt()
+                                    val r = floor((dragPointerOffset.y - currentPadY) / currentCellH).toInt()
+                                    currentHoverCell = if (c in 0 until currentCols && r in 0 until currentRows) {
+                                        GridCellPos(c, r)
+                                    } else {
+                                        null
+                                    }
 
-                                    // Kiểm tra kéo đè lên thư mục
                                     var targetFolder: String? = null
                                     for ((fId, rect) in folderBounds) {
                                         if (rect.contains(dragPointerOffset)) {
@@ -707,37 +831,48 @@ fun DesktopScreen(
                                     hoverTargetFolderId = targetFolder
                                 },
                                 onDragEnd = {
+                                    val removeHit = currentIsOverRemoveZone
+                                    val folderHit = currentHoverFolderState
+                                    val targetCell = currentHoverCellState
+                                    val placedSnapshot = currentPlacedGridCells
+                                    val colsSnapshot = currentCols
+                                    val rowsSnapshot = currentRows
+
                                     if (totalDragDist < 20f) {
                                         selectedAppForMenu = app
-                                    } else if (isOverRemoveZone) {
+                                    } else if (removeHit) {
                                         scope.launch { appRepository.unpinFromDesktop(app.packageName) }
                                         Toast.makeText(context, "Đã gỡ ${app.label} khỏi màn hình", Toast.LENGTH_SHORT).show()
-                                    } else if (hoverTargetFolderId != null) {
-                                        appRepository.addAppToFolder(hoverTargetFolderId!!, app.packageName)
+                                    } else if (folderHit != null) {
+                                        appRepository.addAppToFolder(folderHit, app.packageName)
                                         scope.launch { appRepository.unpinFromDesktop(app.packageName) }
-                                    } else if (currentHoverCell != null) {
-                                        // Thả vào ô lưới đích: áp dụng kế hoạch dạt ô và lưu thứ tự mới
+                                    } else if (targetCell != null) {
                                         val (finalPlan, ok) = planForGrid(
-                                            currentPlaced = placedGridCells,
+                                            currentPlaced = placedSnapshot,
                                             excludePkg = app.packageName,
-                                            target = currentHoverCell,
-                                            cols = cols,
-                                            rows = rows
+                                            target = targetCell,
+                                            cols = colsSnapshot,
+                                            rows = rowsSnapshot
                                         )
                                         if (ok) {
                                             val committed = finalPlan.toMutableMap()
-                                            committed[app.packageName] = currentHoverCell!!
+                                            committed[app.packageName] = targetCell
                                             placedGridCells = committed
                                             plannedGridCells = committed
 
-                                            // Sắp xếp lại thứ tự app theo ô lưới (cột trước, hàng sau)
+                                            val persistedPairs = committed.mapValues { Pair(it.value.c, it.value.r) }
                                             val sortedApps = committed.entries.sortedWith(
                                                 compareBy({ it.value.c }, { it.value.r })
                                             ).map { it.key }
                                             scope.launch {
+                                                appRepository.saveDesktopGridCells(persistedPairs)
                                                 appRepository.saveDesktopAppOrder(sortedApps)
                                             }
+                                        } else {
+                                            plannedGridCells = placedSnapshot
                                         }
+                                    } else {
+                                        plannedGridCells = placedSnapshot
                                     }
                                     draggedApp = null
                                     totalDragDist = 0f
@@ -747,6 +882,7 @@ fun DesktopScreen(
                                     hoverTargetAppPkg = null
                                 },
                                 onDragCancel = {
+                                    plannedGridCells = currentPlacedGridCells
                                     draggedApp = null
                                     totalDragDist = 0f
                                     dragVelocityX = 0f
@@ -773,6 +909,7 @@ fun DesktopScreen(
                         textShadow = textShadow,
                         isHoverTarget = isHoverTarget
                     )
+                }
                 }
             }
         }

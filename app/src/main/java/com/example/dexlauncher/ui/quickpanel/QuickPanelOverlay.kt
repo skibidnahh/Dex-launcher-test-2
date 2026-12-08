@@ -1,5 +1,6 @@
 package com.example.dexlauncher.ui.quickpanel
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -50,6 +51,7 @@ private val QpAccentBlue = Color(0xFF3E91FF)
 fun QuickPanelOverlay(
     onDismiss: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenPermissions: () -> Unit = onOpenSettings,
     isFreeformLaunchMode: Boolean = true,
     onToggleFreeformLaunchMode: () -> Unit = {},
     targetDisplayId: Int = 0,
@@ -60,6 +62,9 @@ fun QuickPanelOverlay(
     val scope = rememberCoroutineScope()
 
     var telemetry by remember { mutableStateOf(DesktopWindowHelper.readSystemTelemetry(context)) }
+    var wifiDetails by remember { mutableStateOf(DesktopWindowHelper.readWifiDetails(context)) }
+    var showWifiPanel by remember { mutableStateOf(false) }
+    var wifiToggleHint by remember { mutableStateOf<String?>(null) }
     var brightness by remember { mutableFloatStateOf(DesktopWindowHelper.readBrightness(context)) }
     var volume by remember { mutableFloatStateOf(telemetry.volumePct) }
     var isMuted by remember { mutableStateOf(telemetry.isMuted) }
@@ -71,12 +76,15 @@ fun QuickPanelOverlay(
     var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) {
         telemetry = DesktopWindowHelper.readSystemTelemetry(context)
+        wifiDetails = DesktopWindowHelper.readWifiDetails(context)
         brightness = DesktopWindowHelper.readBrightness(context)
         volume = telemetry.volumePct
         isMuted = telemetry.isMuted
         isAutoRotate = DesktopWindowHelper.isAutoRotateEnabled(context)
         while (true) {
             nowMillis = System.currentTimeMillis()
+            telemetry = DesktopWindowHelper.readSystemTelemetry(context)
+            wifiDetails = DesktopWindowHelper.readWifiDetails(context)
             delay(10000L)
         }
     }
@@ -202,13 +210,23 @@ fun QuickPanelOverlay(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    val wifiSubtitle = when {
+                        wifiDetails.isConnected && wifiDetails.ssid.isNotBlank() -> wifiDetails.ssid
+                        wifiDetails.isConnected -> "Đã kết nối"
+                        wifiDetails.isWifiEnabled -> "Đang bật"
+                        else -> "Đang tắt"
+                    }
                     QuickPanelTile(
-                        icon = if (telemetry.isWifiConnected) Icons.Default.Wifi else Icons.Default.WifiOff,
+                        icon = if (wifiDetails.isWifiEnabled || telemetry.isWifiConnected) Icons.Default.Wifi else Icons.Default.WifiOff,
                         title = "Wi-Fi",
-                        subtitle = if (telemetry.isWifiConnected) "Đã kết nối" else "Chưa kết nối",
-                        isActive = telemetry.isWifiConnected,
+                        subtitle = wifiSubtitle,
+                        isActive = wifiDetails.isWifiEnabled || telemetry.isWifiConnected,
                         modifier = Modifier.weight(1f),
-                        onClick = { DesktopWindowHelper.openInternetPanel(context) }
+                        onClick = {
+                            wifiDetails = DesktopWindowHelper.readWifiDetails(context)
+                            wifiToggleHint = null
+                            showWifiPanel = !showWifiPanel
+                        }
                     )
                     QuickPanelTile(
                         icon = if (telemetry.isBluetoothOn) Icons.Default.BluetoothConnected else Icons.Default.BluetoothDisabled,
@@ -218,6 +236,143 @@ fun QuickPanelOverlay(
                         modifier = Modifier.weight(1f),
                         onClick = { DesktopWindowHelper.openBluetoothSettings(context) }
                     )
+                }
+
+                // Panel Wi-Fi nội bộ ngay trong Launcher (không đẩy thẳng sang Settings Samsung)
+                AnimatedVisibility(visible = showWifiPanel) {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(22.dp),
+                        color = Color(0x28FFFFFF),
+                        border = BorderStroke(1.dp, QpAccentBlue.copy(alpha = 0.45f))
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        imageVector = if (wifiDetails.isWifiEnabled) Icons.Default.Wifi else Icons.Default.WifiOff,
+                                        contentDescription = null,
+                                        tint = if (wifiDetails.isConnected) QpAccentBlue else Color.White,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Column {
+                                        Text(
+                                            text = "Wi-Fi (Trong Launcher)",
+                                            color = Color.White,
+                                            fontSize = 13.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = when {
+                                                wifiDetails.isConnected && wifiDetails.ssid.isNotBlank() ->
+                                                    "Đang kết nối: ${wifiDetails.ssid}"
+                                                wifiDetails.isConnected -> "Đã kết nối mạng Wi-Fi"
+                                                wifiDetails.isWifiEnabled -> "Wi-Fi đang bật • Chưa kết nối"
+                                                else -> "Wi-Fi đang tắt"
+                                            },
+                                            color = Color.White.copy(alpha = 0.72f),
+                                            fontSize = 11.5.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    IconButton(
+                                        onClick = {
+                                            telemetry = DesktopWindowHelper.readSystemTelemetry(context)
+                                            wifiDetails = DesktopWindowHelper.readWifiDetails(context)
+                                        },
+                                        modifier = Modifier.size(30.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Refresh,
+                                            contentDescription = "Làm mới Wi-Fi",
+                                            tint = Color.White.copy(alpha = 0.85f),
+                                            modifier = Modifier.size(17.dp)
+                                        )
+                                    }
+
+                                    Switch(
+                                        checked = wifiDetails.isWifiEnabled,
+                                        onCheckedChange = { enable ->
+                                            scope.launch {
+                                                val toggled = DesktopWindowHelper.toggleWifiInLauncher(
+                                                    context = context,
+                                                    shizukuManager = shizukuManager,
+                                                    enable = enable
+                                                )
+                                                wifiDetails = DesktopWindowHelper.readWifiDetails(context)
+                                                telemetry = DesktopWindowHelper.readSystemTelemetry(context)
+                                                wifiToggleHint = if (!toggled) {
+                                                    "Android 10+ chặn app thường tắt/bật Wi-Fi trực tiếp. Hãy kết nối Shizuku để điều khiển ngay tại đây."
+                                                } else {
+                                                    null
+                                                }
+                                            }
+                                        },
+                                        colors = SwitchDefaults.colors(
+                                            checkedThumbColor = Color.White,
+                                            checkedTrackColor = QpAccentBlue,
+                                            uncheckedThumbColor = Color.White,
+                                            uncheckedTrackColor = Color.White.copy(alpha = 0.24f),
+                                            uncheckedBorderColor = Color.Transparent
+                                        )
+                                    )
+                                }
+                            }
+
+                            if (wifiDetails.isConnected) {
+                                val band = when {
+                                    wifiDetails.frequencyMhz >= 5900 -> "6 GHz"
+                                    wifiDetails.frequencyMhz >= 4900 -> "5 GHz"
+                                    wifiDetails.frequencyMhz > 0 -> "2.4 GHz"
+                                    else -> ""
+                                }
+                                val infoParts = buildList {
+                                    add("Tín hiệu ${wifiDetails.signalLevel}/4")
+                                    if (band.isNotEmpty()) add(band)
+                                    if (wifiDetails.linkSpeedMbps > 0) add("${wifiDetails.linkSpeedMbps} Mbps")
+                                    if (wifiDetails.ipAddress.isNotBlank()) add("IP ${wifiDetails.ipAddress}")
+                                }
+                                Text(
+                                    text = infoParts.joinToString(" • "),
+                                    color = Color(0xFF9ED0FF),
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            if (wifiToggleHint != null) {
+                                Text(
+                                    text = wifiToggleHint!!,
+                                    color = Color(0xFFFFD580),
+                                    fontSize = 11.sp,
+                                    lineHeight = 15.sp
+                                )
+                            }
+                        }
+                    }
                 }
 
                 // Thẻ lưới 8 nút tròn (Trắng sáng khi BẬT, tối mờ khi TẮT, chữ dưới vòng tròn)
@@ -248,11 +403,14 @@ fun QuickPanelOverlay(
                                 }
                             )
                             QuickPanelSmallTile(
-                                icon = if (isFreeformLaunchMode) Icons.Default.PictureInPictureAlt else Icons.Default.Fullscreen,
-                                label = if (isFreeformLaunchMode) "Cửa sổ nổi" else "Toàn màn",
-                                isActive = isFreeformLaunchMode,
+                                icon = Icons.Default.AdminPanelSettings,
+                                label = "Cấp quyền",
+                                isActive = false,
                                 modifier = Modifier.weight(1f),
-                                onClick = onToggleFreeformLaunchMode
+                                onClick = {
+                                    onDismiss()
+                                    onOpenPermissions()
+                                }
                             )
                             QuickPanelSmallTile(
                                 icon = Icons.Default.ScreenRotation,
@@ -281,18 +439,22 @@ fun QuickPanelOverlay(
                             horizontalArrangement = Arrangement.SpaceEvenly
                         ) {
                             QuickPanelSmallTile(
-                                icon = Icons.Default.Wifi,
+                                icon = if (wifiDetails.isWifiEnabled) Icons.Default.Wifi else Icons.Default.WifiOff,
                                 label = "Mạng",
-                                isActive = telemetry.isWifiConnected,
+                                isActive = wifiDetails.isWifiEnabled || telemetry.isWifiConnected,
                                 modifier = Modifier.weight(1f),
-                                onClick = { DesktopWindowHelper.openInternetPanel(context) }
+                                onClick = {
+                                    wifiDetails = DesktopWindowHelper.readWifiDetails(context)
+                                    wifiToggleHint = null
+                                    showWifiPanel = !showWifiPanel
+                                }
                             )
                             QuickPanelSmallTile(
                                 icon = Icons.Default.DesktopWindows,
                                 label = "Màn hình",
                                 isActive = displays.size > 1,
                                 modifier = Modifier.weight(1f),
-                                onClick = { DesktopWindowHelper.openDisplaySettings(context) }
+                                onClick = { showDisplayPicker = !showDisplayPicker }
                             )
                             QuickPanelSmallTile(
                                 icon = Icons.Default.NightlightRound,

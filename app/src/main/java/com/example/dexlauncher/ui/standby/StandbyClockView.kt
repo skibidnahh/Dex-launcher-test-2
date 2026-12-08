@@ -3,9 +3,7 @@ package com.example.dexlauncher.ui.standby
 import android.graphics.Typeface
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -261,11 +259,7 @@ fun StandbyClockView(
                             }
                         }
                     } else {
-                        Modifier.clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            onClick = onClick
-                        )
+                        Modifier
                     }
                 )
         ) {
@@ -433,7 +427,6 @@ private fun ClockContentBody(
 ) {
     val timeFontSize = baseFontSizeSp.sp
     val dateFontSize = if (isThumbnail) 6.5.sp else (baseFontSizeSp * 0.21f).coerceIn(12f, 28f).sp
-    val swipeFontSize = (baseFontSizeSp * 0.16f).coerceIn(11f, 22f).sp
     val scale = if (isThumbnail) 0.3f else settings.clockScale.coerceIn(0.4f, 3.2f)
     val fontWeight = FontWeight(settings.clockWeight.coerceIn(100, 900))
     val dateColor = if (isAutoGradient) Color.White.copy(alpha = 0.94f) else baseClockColor.copy(alpha = 0.92f)
@@ -671,22 +664,6 @@ private fun ClockContentBody(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-        }
-
-        if (!isThumbnail && settings.clockShowSwipeUp) {
-            Spacer(modifier = Modifier.height(8.dp))
-            Text(
-                text = "Vuốt lên để mở khóa",
-                color = (if (isAutoGradient) Color(0xFFE6F3FF) else baseClockColor).copy(alpha = 0.72f),
-                fontSize = swipeFontSize,
-                fontFamily = customFontFamily,
-                fontWeight = FontWeight.Normal,
-                textAlign = textAlign,
-                style = TextStyle(shadow = shadow),
-                softWrap = false,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
         }
     }
 }
