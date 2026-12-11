@@ -43,7 +43,7 @@ import com.example.dexlauncher.*
  * App drawer 8 cột + tìm kiếm.
  *  - chạm = mở app (theo chế độ Open Android DeX Freeform hoặc Toàn màn hình)
  *  - NHẤN GIỮ rồi kéo = kéo icon ra desktop (để cuộn dọc vẫn mượt)
- *  - NHẤN GIỮ tại chỗ = hiện QuickActionPopover bên cạnh icon
+ *  - NHẤN GIỮ tại chỗ = hiện QuickActionPopover bên cạnh icon (hỗ trợ đổi icon bằng ảnh)
  */
 @Composable
 fun AppDrawer(
@@ -53,12 +53,14 @@ fun AppDrawer(
     onGhost: (Ghost?) -> Unit,
     onOpenWithMode: (String, LaunchMode) -> Unit = { pkg, _ -> onOpen(pkg) },
     onCloseDrawer: () -> Unit = {},
+    onRequestCustomIcon: ((AppInfo) -> Unit)? = null,
+    onSystemBarsRehide: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val ctx = LocalContext.current
     var q by remember { mutableStateOf("") }
     var menuAppPkg by remember { mutableStateOf<String?>(null) }
-    val list = remember(q, vm.apps, vm.hiddenApps.toList()) {
+    val list = remember(q, vm.apps.toList(), vm.hiddenApps.toList()) {
         vm.apps.filter { app ->
             !vm.isHidden(app.pkg) && app.label.contains(q, ignoreCase = true)
         }
@@ -76,6 +78,7 @@ fun AppDrawer(
                 Box {
                     DrawerIcon(
                         app = app,
+                        customIconPath = vm.customIcons[app.pkg],
                         onOpen = { onOpen(app.pkg) },
                         onGhost = onGhost,
                         onLongTapMenu = { menuAppPkg = app.pkg }
@@ -84,71 +87,112 @@ fun AppDrawer(
                     if (menuAppPkg == app.pkg) {
                         val isPinnedTb = vm.isPinnedTaskbar(app.pkg)
                         val isOnDesktop = vm.items.any { it.id == app.pkg }
+                        val hasCustomIcon = vm.customIcons.containsKey(app.pkg)
+
                         val actions = if (app.pkg != InstalledApps.SETTINGS_ID) {
-                            listOf(
-                                QuickActionItem("Mở Cửa sổ nổi", Icons.Default.OpenInNew) {
-                                    menuAppPkg = null
-                                    onCloseDrawer()
-                                    onOpenWithMode(app.pkg, LaunchMode.FREEFORM)
-                                },
-                                QuickActionItem("Mở Toàn màn hình", Icons.Default.Fullscreen) {
-                                    menuAppPkg = null
-                                    onCloseDrawer()
-                                    onOpenWithMode(app.pkg, LaunchMode.FULLSCREEN)
-                                },
-                                QuickActionItem(
-                                    label = if (isPinnedTb) "Bỏ ghim Taskbar" else "Ghim vào Taskbar",
-                                    icon = Icons.Default.PushPin,
-                                    separatorBefore = true
-                                ) {
-                                    menuAppPkg = null
-                                    if (isPinnedTb) {
-                                        vm.unpinFromTaskbar(app.pkg)
-                                        Toast.makeText(ctx, "Đã bỏ ghim khỏi Taskbar", Toast.LENGTH_SHORT).show()
-                                    } else {
-                                        vm.pinToTaskbar(app.pkg)
-                                        Toast.makeText(ctx, "Đã ghim vào Taskbar", Toast.LENGTH_SHORT).show()
+                            buildList {
+                                add(
+                                    QuickActionItem("Mở Cửa sổ nổi", Icons.Default.OpenInNew) {
+                                        menuAppPkg = null
+                                        onSystemBarsRehide()
+                                        onCloseDrawer()
+                                        onOpenWithMode(app.pkg, LaunchMode.FREEFORM)
                                     }
-                                },
-                                QuickActionItem(
-                                    label = if (isOnDesktop) "Gỡ khỏi Desktop" else "Ghim ra Desktop",
-                                    icon = if (isOnDesktop) Icons.Default.RemoveCircleOutline else Icons.Default.AddToHomeScreen
-                                ) {
-                                    menuAppPkg = null
-                                    if (isOnDesktop) {
-                                        vm.removeItem(app.pkg)
-                                        Toast.makeText(ctx, "Đã gỡ khỏi Desktop", Toast.LENGTH_SHORT).show()
-                                    } else {
-                                        val cell = freeCell(vm.items, DeskItem(app.pkg, ItemType.APP, 0, 0), 0, 0)
-                                        if (cell != null) {
-                                            vm.addApp(app.pkg, cell.first, cell.second)
-                                            Toast.makeText(ctx, "Đã ghim ra Desktop", Toast.LENGTH_SHORT).show()
+                                )
+                                add(
+                                    QuickActionItem("Mở Toàn màn hình", Icons.Default.Fullscreen) {
+                                        menuAppPkg = null
+                                        onSystemBarsRehide()
+                                        onCloseDrawer()
+                                        onOpenWithMode(app.pkg, LaunchMode.FULLSCREEN)
+                                    }
+                                )
+                                add(
+                                    QuickActionItem(
+                                        label = if (isPinnedTb) "Bỏ ghim Taskbar" else "Ghim vào Taskbar",
+                                        icon = Icons.Default.PushPin,
+                                        separatorBefore = true
+                                    ) {
+                                        menuAppPkg = null
+                                        onSystemBarsRehide()
+                                        if (isPinnedTb) {
+                                            vm.unpinFromTaskbar(app.pkg)
+                                            Toast.makeText(ctx, "Đã bỏ ghim khỏi Taskbar", Toast.LENGTH_SHORT).show()
+                                        } else {
+                                            vm.pinToTaskbar(app.pkg)
+                                            Toast.makeText(ctx, "Đã ghim vào Taskbar", Toast.LENGTH_SHORT).show()
                                         }
                                     }
-                                },
-                                QuickActionItem("Thông tin ứng dụng", Icons.Default.Info) {
-                                    menuAppPkg = null
-                                    runCatching {
-                                        ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                                            data = Uri.fromParts("package", app.pkg, null)
-                                        })
+                                )
+                                add(
+                                    QuickActionItem(
+                                        label = if (isOnDesktop) "Gỡ khỏi Desktop" else "Ghim ra Desktop",
+                                        icon = if (isOnDesktop) Icons.Default.RemoveCircleOutline else Icons.Default.AddToHomeScreen
+                                    ) {
+                                        menuAppPkg = null
+                                        onSystemBarsRehide()
+                                        if (isOnDesktop) {
+                                            vm.removeItem(app.pkg)
+                                            Toast.makeText(ctx, "Đã gỡ khỏi Desktop", Toast.LENGTH_SHORT).show()
+                                        } else {
+                                            val cell = freeCell(vm.items, DeskItem(app.pkg, ItemType.APP, 0, 0), 0, 0)
+                                            if (cell != null) {
+                                                vm.addApp(app.pkg, cell.first, cell.second)
+                                                Toast.makeText(ctx, "Đã ghim ra Desktop", Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
                                     }
-                                },
-                                QuickActionItem(
-                                    label = "Ẩn khỏi Ngăn ứng dụng",
-                                    icon = Icons.Default.VisibilityOff,
-                                    isDestructive = true,
-                                    separatorBefore = true
-                                ) {
-                                    menuAppPkg = null
-                                    vm.toggleHiddenApp(app.pkg)
-                                    Toast.makeText(ctx, "Đã ẩn ${app.label}", Toast.LENGTH_SHORT).show()
+                                )
+                                if (onRequestCustomIcon != null) {
+                                    add(
+                                        QuickActionItem("Đổi icon bằng ảnh…", Icons.Default.Image, separatorBefore = true) {
+                                            menuAppPkg = null
+                                            onSystemBarsRehide()
+                                            onRequestCustomIcon(app)
+                                        }
+                                    )
                                 }
-                            )
+                                if (hasCustomIcon) {
+                                    add(
+                                        QuickActionItem("Khôi phục icon gốc", Icons.Default.Restore) {
+                                            menuAppPkg = null
+                                            onSystemBarsRehide()
+                                            vm.clearCustomIcon(app.pkg)
+                                            Toast.makeText(ctx, "Đã khôi phục icon gốc", Toast.LENGTH_SHORT).show()
+                                        }
+                                    )
+                                }
+                                add(
+                                    QuickActionItem("Thông tin ứng dụng", Icons.Default.Info, separatorBefore = true) {
+                                        menuAppPkg = null
+                                        onSystemBarsRehide()
+                                        runCatching {
+                                            ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                                data = Uri.fromParts("package", app.pkg, null)
+                                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            })
+                                        }
+                                    }
+                                )
+                                add(
+                                    QuickActionItem(
+                                        label = "Ẩn khỏi Ngăn ứng dụng",
+                                        icon = Icons.Default.VisibilityOff,
+                                        isDestructive = true,
+                                        separatorBefore = true
+                                    ) {
+                                        menuAppPkg = null
+                                        onSystemBarsRehide()
+                                        vm.toggleHiddenApp(app.pkg)
+                                        Toast.makeText(ctx, "Đã ẩn ${app.label}", Toast.LENGTH_SHORT).show()
+                                    }
+                                )
+                            }
                         } else {
                             listOf(
                                 QuickActionItem("Mở DeX Settings", Icons.Default.Settings) {
                                     menuAppPkg = null
+                                    onSystemBarsRehide()
                                     onOpen(app.pkg)
                                 }
                             )
@@ -157,7 +201,10 @@ fun AppDrawer(
                         Popup(
                             alignment = Alignment.TopEnd,
                             offset = IntOffset(12, 0),
-                            onDismissRequest = { menuAppPkg = null },
+                            onDismissRequest = {
+                                menuAppPkg = null
+                                onSystemBarsRehide()
+                            },
                             properties = PopupProperties(focusable = true)
                         ) {
                             QuickActionPopover(actions = actions)
@@ -173,7 +220,7 @@ fun AppDrawer(
             modifier = Modifier.fillMaxWidth().height(42.dp).clip(CircleShape)
                 .background(Color(0x24FFFFFF)).padding(horizontal = 20.dp, vertical = 12.dp),
             decorationBox = { inner ->
-                if (q.isEmpty()) Text("Search", color = Color(0xCCFFFFFF), fontSize = 13.sp)
+                if (q.isEmpty()) Text("Tìm ứng dụng…", color = Color(0xCCFFFFFF), fontSize = 13.sp)
                 inner()
             }
         )
@@ -183,6 +230,7 @@ fun AppDrawer(
 @Composable
 private fun DrawerIcon(
     app: AppInfo,
+    customIconPath: String?,
     onOpen: () -> Unit,
     onGhost: (Ghost?) -> Unit,
     onLongTapMenu: () -> Unit
@@ -226,7 +274,7 @@ private fun DrawerIcon(
             },
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        AppTile(app, 36.dp)
+        AppTile(app, 36.dp, customIconPath = customIconPath)
         Spacer(Modifier.height(4.dp))
         Text(app.label, color = Color.White, fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }

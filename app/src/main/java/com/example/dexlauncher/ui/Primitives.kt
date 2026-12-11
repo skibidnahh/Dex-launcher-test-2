@@ -10,21 +10,15 @@ import android.view.Surface
 import android.view.TextureView
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.snap
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
@@ -42,84 +36,68 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.dexlauncher.AppInfo
+import com.example.dexlauncher.CustomIconHelper
 import java.io.File
 import java.io.FileOutputStream
-import kotlin.math.roundToInt
 
-/* ───────── 1) CÔNG TẮC BẬT/TẮT (copy riêng được) ───────── */
+/* ───────── 1) CÔNG TẮC BẬT/TẮT ───────── */
 @Composable
 fun DexToggle(
     checked: Boolean,
     onChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
     onColor: Color = Color(0xFF7BA3F7)
 ) {
     val x by animateDpAsState(if (checked) 18.dp else 3.dp, label = "knob")
-    val bg by animateColorAsState(if (checked) onColor else Color(0xFF3C4250), label = "bg")
+    val bg by animateColorAsState(
+        when {
+            !enabled -> Color(0xFF282D38)
+            checked -> onColor
+            else -> Color(0xFF3C4250)
+        },
+        label = "bg"
+    )
     Box(
-        modifier.size(38.dp, 23.dp).clip(RoundedCornerShape(12.dp)).background(bg)
-            .clickable { onChange(!checked) }
+        modifier
+            .size(38.dp, 23.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(bg)
+            .then(if (enabled) Modifier.clickable { onChange(!checked) } else Modifier)
     ) {
         Box(
-            Modifier.offset(x, 3.dp).size(17.dp).clip(CircleShape)
-                .background(if (checked) Color.White else Color(0xFF9AA0AD))
+            Modifier
+                .offset(x, 3.dp)
+                .size(17.dp)
+                .clip(CircleShape)
+                .background(if (!enabled) Color(0xFF646B78) else if (checked) Color.White else Color(0xFF9AA0AD))
         )
     }
 }
 
-/* ───────── 2) CÔNG TẮC KÉO QUA LẠI (DeX on/off) – kéo hoặc chạm ───────── */
+/* ───────── 2) ICON APP (ưu tiên ảnh icon tuỳ chỉnh, rồi icon thật, hoặc chữ cái) ───────── */
 @Composable
-fun DragSwitch(checked: Boolean, onChange: (Boolean) -> Unit, label: String, modifier: Modifier = Modifier) {
-    val knob = 41.dp
-    BoxWithConstraints(modifier.height(49.dp).clip(CircleShape).background(Color(0x1FFFFFFF))) {
-        val travel = with(LocalDensity.current) { (maxWidth - knob - 8.dp).toPx() }
-        var drag by remember { mutableFloatStateOf(0f) }
-        var dragging by remember { mutableStateOf(false) }
-        val base = if (checked) travel else 0f
-        val target = (base + drag).coerceIn(0f, travel)
-        val pos by animateFloatAsState(target, if (dragging) snap() else spring(), label = "pos")
-        Text(label, Modifier.align(Alignment.CenterStart).padding(start = 14.dp), color = Color.White, fontSize = 12.sp)
-        Box(
-            Modifier
-                .offset { IntOffset(pos.roundToInt() + 4.dp.roundToPx(), 4.dp.roundToPx()) }
-                .size(knob).clip(CircleShape)
-                .background(if (checked) Color(0xFFC2B2F6) else Color(0x66FFFFFF))
-                .pointerInput(checked) {
-                    detectHorizontalDragGestures(
-                        onDragStart = { dragging = true },
-                        onDragEnd = {
-                            dragging = false
-                            val on = (base + drag) > travel / 2
-                            drag = 0f
-                            if (on != checked) onChange(on)
-                        },
-                        onDragCancel = { dragging = false; drag = 0f }
-                    ) { change, amount -> change.consume(); drag += amount }
-                }
-                .pointerInput(checked) { detectTapGestures { onChange(!checked) } },
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(Icons.Default.Computer, null, tint = if (checked) Color(0xFF2B2358) else Color.White, modifier = Modifier.size(20.dp))
-        }
-    }
-}
-
-/* ───────── 3) ICON APP (icon thật, hoặc chữ cái nếu không có) ───────── */
-@Composable
-fun AppTile(app: AppInfo, size: Dp = 42.dp) {
+fun AppTile(
+    app: AppInfo,
+    size: Dp = 42.dp,
+    customIconPath: String? = null
+) {
+    val customBmp = remember(customIconPath) { CustomIconHelper.loadBitmap(customIconPath) }
+    val displayBmp = customBmp ?: app.icon
     Box(Modifier.size(size).clip(RoundedCornerShape(size * 0.28f)), contentAlignment = Alignment.Center) {
-        if (app.icon != null) {
-            Image(app.icon, app.label, Modifier.fillMaxSize())
+        if (displayBmp != null) {
+            Image(displayBmp, app.label, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         } else {
             Box(Modifier.fillMaxSize().background(Color.hsv((app.label.hashCode().mod(360)).toFloat(), 0.5f, 0.6f)))
             Text(app.label.take(2), color = Color.White, fontWeight = FontWeight.Bold, fontSize = (size.value * 0.4f).sp)
@@ -133,10 +111,11 @@ fun AppIconCell(
     modifier: Modifier = Modifier,
     iconSize: Dp = 42.dp,
     showLabel: Boolean = true,
-    labelSize: TextUnit = 11.sp
+    labelSize: TextUnit = 11.sp,
+    customIconPath: String? = null
 ) {
     Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
-        AppTile(app, iconSize)
+        AppTile(app, iconSize, customIconPath = customIconPath)
         if (showLabel) {
             Spacer(Modifier.height(5.dp))
             Text(
@@ -150,7 +129,7 @@ fun AppIconCell(
     }
 }
 
-/* ───────── 4) MENU THAO TÁC NHANH KIỂU POPOVER (giống Ảnh 8221) ───────── */
+/* ───────── 3) MENU THAO TÁC NHANH KIỂU POPOVER ───────── */
 data class QuickActionItem(
     val label: String,
     val icon: ImageVector,
@@ -166,7 +145,7 @@ fun QuickActionPopover(
 ) {
     Surface(
         modifier = modifier
-            .width(232.dp)
+            .width(236.dp)
             .pointerInput(Unit) { detectTapGestures { } },
         shape = RoundedCornerShape(16.dp),
         color = Color(0xF5F4F6FA),
@@ -194,7 +173,7 @@ fun QuickActionPopover(
                     Text(
                         text = action.label,
                         color = tint,
-                        fontSize = 14.sp,
+                        fontSize = 13.5.sp,
                         fontWeight = FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -213,7 +192,7 @@ fun QuickActionPopover(
     }
 }
 
-/* ───────── 5) HÌNH NỀN ẢNH & VIDEO LẶP LẠI VÔ TẬN ───────── */
+/* ───────── 4) HÌNH NỀN ẢNH & VIDEO LẶP LẠI ĐỒNG BỘ LIFECYCLE ───────── */
 internal fun copyUriToInternalFile(
     context: Context,
     uri: Uri,
@@ -247,16 +226,41 @@ private fun rememberBitmapFromFile(path: String): ImageBitmap? {
 }
 
 @Composable
-fun LoopingVideoWallpaper(videoPath: String, modifier: Modifier = Modifier) {
-    var mediaPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
-
-    DisposableEffect(videoPath) {
-        onDispose {
-            runCatching {
-                mediaPlayer?.stop()
-                mediaPlayer?.release()
+fun LoopingVideoWallpaper(
+    videoPath: String,
+    isActive: Boolean = true,
+    modifier: Modifier = Modifier
+) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var lifecycleResumed by remember {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> lifecycleResumed = true
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> lifecycleResumed = false
+                else -> Unit
             }
-            mediaPlayer = null
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    var mediaPlayer by remember(videoPath) { mutableStateOf<MediaPlayer?>(null) }
+    var isPrepared by remember(videoPath) { mutableStateOf(false) }
+    val shouldPlay = isActive && lifecycleResumed
+    val latestShouldPlay by rememberUpdatedState(shouldPlay)
+
+    LaunchedEffect(videoPath, shouldPlay, isPrepared) {
+        val mp = mediaPlayer ?: return@LaunchedEffect
+        if (!isPrepared) return@LaunchedEffect
+        runCatching {
+            if (shouldPlay && !mp.isPlaying) {
+                mp.start()
+            } else if (!shouldPlay && mp.isPlaying) {
+                mp.pause()
+            }
         }
     }
 
@@ -264,19 +268,13 @@ fun LoopingVideoWallpaper(videoPath: String, modifier: Modifier = Modifier) {
         val viewW = tv.width.toFloat()
         val viewH = tv.height.toFloat()
         if (viewW <= 0f || viewH <= 0f || vw <= 0 || vh <= 0) return
-        val scaleX = vw / viewW
-        val scaleY = vh / viewH
-        val maxScale = maxOf(scaleX, scaleY)
-        val newScaleX = scaleX / maxScale
-        val newScaleY = scaleY / maxScale
-        // Center-crop: scale up so short axis fills completely
-        val cropScaleX = if (viewW / viewH > vw.toFloat() / vh.toFloat()) 1f else (vw.toFloat() / vh.toFloat()) / (viewW / viewH)
-        val cropScaleY = if (viewW / viewH > vw.toFloat() / vh.toFloat()) (viewW / viewH) / (vw.toFloat() / vh.toFloat()) else 1f
+        val viewRatio = viewW / viewH
+        val videoRatio = vw.toFloat() / vh.toFloat()
+        val cropScaleX = if (viewRatio > videoRatio) 1f else videoRatio / viewRatio
+        val cropScaleY = if (viewRatio > videoRatio) viewRatio / videoRatio else 1f
         val matrix = Matrix()
         matrix.setScale(cropScaleX, cropScaleY, viewW / 2f, viewH / 2f)
-        if (newScaleX >= 0f && newScaleY >= 0f) {
-            tv.setTransform(matrix)
-        }
+        tv.setTransform(matrix)
     }
 
     key(videoPath) {
@@ -287,13 +285,17 @@ fun LoopingVideoWallpaper(videoPath: String, modifier: Modifier = Modifier) {
                     surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                         private var videoW = 0
                         private var videoH = 0
+                        private var surface: Surface? = null
 
                         override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
                             runCatching {
+                                isPrepared = false
                                 mediaPlayer?.release()
+                                val surf = Surface(st)
+                                surface = surf
                                 val mp = MediaPlayer()
                                 mp.setDataSource(videoPath)
-                                mp.setSurface(Surface(st))
+                                mp.setSurface(surf)
                                 mp.isLooping = true
                                 mp.setVolume(0f, 0f)
                                 mp.setOnVideoSizeChangedListener { _, w, h ->
@@ -302,13 +304,18 @@ fun LoopingVideoWallpaper(videoPath: String, modifier: Modifier = Modifier) {
                                     applyCenterCrop(this@apply, w, h)
                                 }
                                 mp.setOnPreparedListener { player ->
+                                    isPrepared = true
                                     player.isLooping = true
-                                    player.start()
+                                    if (latestShouldPlay) {
+                                        runCatching { player.start() }
+                                    }
                                 }
                                 mp.setOnCompletionListener { player ->
-                                    runCatching {
-                                        player.seekTo(0)
-                                        player.start()
+                                    if (latestShouldPlay) {
+                                        runCatching {
+                                            player.seekTo(0)
+                                            player.start()
+                                        }
                                     }
                                 }
                                 mp.prepareAsync()
@@ -321,11 +328,14 @@ fun LoopingVideoWallpaper(videoPath: String, modifier: Modifier = Modifier) {
                         }
 
                         override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                            isPrepared = false
                             runCatching {
                                 mediaPlayer?.stop()
                                 mediaPlayer?.release()
                             }
                             mediaPlayer = null
+                            runCatching { surface?.release() }
+                            surface = null
                             return true
                         }
 
@@ -342,13 +352,16 @@ fun DesktopWallpaper(
     modifier: Modifier = Modifier,
     wallpaperPath: String = "",
     wallpaperType: String = "preset",
-    preset: Int = 0
+    preset: Int = 0,
+    isActive: Boolean = true
 ) {
     if (wallpaperType == "video" && wallpaperPath.isNotBlank() && File(wallpaperPath).exists()) {
-        LoopingVideoWallpaper(videoPath = wallpaperPath, modifier = modifier)
+        LoopingVideoWallpaper(videoPath = wallpaperPath, isActive = isActive, modifier = modifier)
         return
     }
-    val bmp = if (wallpaperType == "image") rememberBitmapFromFile(wallpaperPath) else null
+    val bmp = if (wallpaperType == "image" || (wallpaperType == "preset" && wallpaperPath.isNotBlank())) {
+        rememberBitmapFromFile(wallpaperPath)
+    } else null
     if (bmp != null) {
         Image(
             bitmap = bmp,
@@ -387,13 +400,16 @@ fun LockWallpaper(
     modifier: Modifier = Modifier,
     wallpaperPath: String = "",
     wallpaperType: String = "preset",
-    preset: Int = 0
+    preset: Int = 0,
+    isActive: Boolean = true
 ) {
     if (wallpaperType == "video" && wallpaperPath.isNotBlank() && File(wallpaperPath).exists()) {
-        LoopingVideoWallpaper(videoPath = wallpaperPath, modifier = modifier)
+        LoopingVideoWallpaper(videoPath = wallpaperPath, isActive = isActive, modifier = modifier)
         return
     }
-    val bmp = if (wallpaperType == "image") rememberBitmapFromFile(wallpaperPath) else null
+    val bmp = if (wallpaperType == "image" || (wallpaperType == "preset" && wallpaperPath.isNotBlank())) {
+        rememberBitmapFromFile(wallpaperPath)
+    } else null
     if (bmp != null) {
         Image(
             bitmap = bmp,

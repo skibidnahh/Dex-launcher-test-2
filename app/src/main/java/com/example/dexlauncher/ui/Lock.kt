@@ -2,23 +2,23 @@ package com.example.dexlauncher.ui
 
 import android.graphics.Typeface
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
@@ -29,7 +29,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
@@ -37,8 +36,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -50,13 +52,11 @@ import androidx.compose.ui.unit.sp
 import com.example.dexlauncher.DexViewModel
 import com.example.dexlauncher.Screen
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.abs
-import kotlin.math.ceil
 import kotlin.math.roundToInt
 
 val ClockColors = listOf(0xFFC9A8DE, 0xFFF3C6D2, 0xFF9EDCF7, 0xFFF8A9B8, 0xFFF6E27F, 0xFFA8E6A1, 0xFFFFFFFF).map { Color(it) }
@@ -80,10 +80,10 @@ private fun isValidFontFile(file: File): Boolean {
         ((header[1].toInt() and 0xFF) shl 16) or
         ((header[2].toInt() and 0xFF) shl 8) or
         (header[3].toInt() and 0xFF)
-    val isSfnt = magic == 0x00010000 || // TrueType
-        magic == 0x4F54544F ||        // OTTO (OpenType)
-        magic == 0x74727565 ||        // 'true'
-        magic == 0x74746366           // 'ttcf'
+    val isSfnt = magic == 0x00010000 ||
+        magic == 0x4F54544F ||
+        magic == 0x74727565 ||
+        magic == 0x74746366
     if (!isSfnt) return false
     return runCatching {
         Typeface.createFromFile(file)
@@ -91,7 +91,7 @@ private fun isValidFontFile(file: File): Boolean {
     }.getOrDefault(false)
 }
 
-/* ───────── ĐỒNG HỒ (4 kiểu + Custom Font + Scale) ───────── */
+/* ───────── ĐỒNG HỒ (4 kiểu + Custom Font + Scale không giới hạn) ───────── */
 @Composable
 fun ClockBlock(
     style: Int,
@@ -107,51 +107,77 @@ fun ClockBlock(
     val date = now.format(DateTimeFormatter.ofPattern("EEE, d MMM", Locale.ENGLISH))
     val fw = FontWeight(weight.coerceIn(100, 900))
     val fontFamily = remember(fontPath) { resolveClockFont(fontPath) }
-    val info = (if (showDt) date else "") + (if (showDt && showWx) "   " else "") + (if (showWx) "☁ 29°" else "")
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        when (style) {
-            0 -> {
-                Text(
-                    "%02d\n%02d".format(h, m),
+    val info = if (showDt) date else ""
+
+    // Scale vector fontSize tới 3.5x để nét sắc, phần vượt (tới 30x = 3000%) dùng graphicsLayer để tránh tràn bộ nhớ glyph
+    val fontScale = scale.coerceIn(0.1f, 3.5f)
+    val extraZoom = (scale / fontScale).coerceAtLeast(0.1f)
+
+    Box(
+        modifier = Modifier
+            .wrapContentSize(unbounded = true)
+            .graphicsLayer {
+                scaleX = extraZoom
+                scaleY = extraZoom
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            when (style) {
+                0 -> {
+                    Text(
+                        "%02d\n%02d".format(h, m),
+                        color = color,
+                        fontFamily = fontFamily,
+                        fontWeight = fw,
+                        fontSize = (140 * fontScale).sp,
+                        lineHeight = (124 * fontScale).sp,
+                        textAlign = TextAlign.Center,
+                        letterSpacing = (-3 * fontScale).sp,
+                        softWrap = false
+                    )
+                    Info(info, color, fontScale, fontFamily)
+                }
+                1 -> {
+                    Text(
+                        "$h12:%02d".format(m),
+                        color = color,
+                        fontFamily = fontFamily,
+                        fontWeight = fw,
+                        fontSize = (118 * fontScale).sp,
+                        softWrap = false
+                    )
+                    Info(info, color, fontScale, fontFamily)
+                }
+                2 -> Text(
+                    if (info.isNotBlank()) "$h12:%02d  $info".format(m) else "$h12:%02d".format(m),
                     color = color,
                     fontFamily = fontFamily,
                     fontWeight = fw,
-                    fontSize = (160 * scale).sp,
-                    lineHeight = (138 * scale).sp,
-                    textAlign = TextAlign.Center,
-                    letterSpacing = (-3 * scale).sp
-                )
-                Info(info, color, scale, fontFamily)
-            }
-            1 -> {
-                Text(
-                    "$h12:%02d".format(m),
-                    color = color,
-                    fontFamily = fontFamily,
-                    fontWeight = fw,
-                    fontSize = (132 * scale).sp,
+                    fontSize = (30 * fontScale).sp,
                     softWrap = false
                 )
-                Info(info, color, scale, fontFamily)
+                else -> Column(horizontalAlignment = Alignment.Start) {
+                    Text(
+                        "$h12:%02d".format(m),
+                        color = color,
+                        fontFamily = fontFamily,
+                        fontWeight = fw,
+                        fontSize = (84 * fontScale).sp,
+                        softWrap = false
+                    )
+                    Info(info, color, fontScale, fontFamily)
+                }
             }
-            2 -> Text(
-                "$h12:%02d  $info".format(m),
-                color = color,
-                fontFamily = fontFamily,
-                fontWeight = fw,
-                fontSize = (30 * scale).sp,
-                softWrap = false
-            )
-            else -> Column(Modifier.width((280 * scale).dp)) {
+            if (showWx) {
                 Text(
-                    "$h12:%02d".format(m),
-                    color = color,
+                    "Thời tiết: chưa bật nguồn dữ liệu",
+                    color = color.copy(alpha = 0.72f),
                     fontFamily = fontFamily,
-                    fontWeight = fw,
-                    fontSize = (90 * scale).sp,
-                    softWrap = false
+                    fontSize = (13 * fontScale).sp,
+                    softWrap = false,
+                    modifier = Modifier.padding(top = (4 * fontScale).dp)
                 )
-                Text(info, color = color, fontFamily = fontFamily, fontSize = (22 * scale).sp)
             }
         }
     }
@@ -164,62 +190,48 @@ private fun Info(t: String, c: Color, s: Float, fontFamily: FontFamily) {
             t,
             color = c,
             fontFamily = fontFamily,
-            fontSize = (24 * s).sp,
-            modifier = Modifier.padding(top = (10 * s).dp)
+            fontSize = (22 * s).sp,
+            softWrap = false,
+            modifier = Modifier.padding(top = (8 * s).dp)
         )
     }
 }
 
-/* ───────── MÀN KHOÁ: chạm = mở khoá, GIỮ 5 GIÂY ở bất kỳ đâu = vào chế độ chỉnh sửa ───────── */
+/* ───────── MÀN KHOÁ: chạm vào bất kỳ đâu = mở khoá ngay tức thì ───────── */
 @Composable
 fun LockScreen(vm: DexViewModel) {
-    var holding by remember { mutableStateOf(false) }
-    val progress = remember { Animatable(0f) }
-    LaunchedEffect(holding) {
-        if (holding) {
-            delay(450)
-            progress.snapTo(0.001f)
-            progress.animateTo(1f, tween(4550, easing = LinearEasing))
-        } else {
-            progress.snapTo(0f)
-        }
-    }
     BoxWithConstraints(
-        Modifier.fillMaxSize().pointerInput(Unit) {
-            awaitEachGesture {
-                awaitFirstDown(requireUnconsumed = false)
-                val t0 = System.currentTimeMillis()
-                holding = true
-                val up = withTimeoutOrNull(5000L) { waitForUpOrCancellation() }
-                holding = false
-                val dt = System.currentTimeMillis() - t0
-                if (up == null && dt >= 4900) vm.screen = Screen.EDIT
-                else if (up != null && dt < 450) vm.screen = Screen.DESKTOP
+        Modifier
+            .fillMaxSize()
+            .pointerInput(Unit) {
+                detectTapGestures(onTap = { vm.screen = Screen.DESKTOP })
             }
-        }
     ) {
         val cwPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
         val chPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+
         LockWallpaper(
             wallpaperPath = vm.str("lock_wp_uri"),
             wallpaperType = vm.str("lock_wp_type"),
-            preset = vm.int("lock_wallpaper_preset")
+            preset = vm.int("lock_wallpaper_preset"),
+            isActive = vm.isScreenActive
         )
+
         val col = ClockColors[vm.int("clock_col").coerceIn(0, ClockColors.lastIndex)]
-        val scale = (vm.int("clock_scale").coerceIn(40, 220)) / 100f
-        val ox = (vm.int("clock_ox").coerceIn(80, 920)) / 1000f
-        val oy = (vm.int("clock_oy").coerceIn(80, 820)) / 1000f
+        val scale = (vm.int("clock_scale").coerceIn(10, 3000)) / 100f
+        val ox = (vm.int("clock_ox").coerceIn(0, 1000)) / 1000f
+        val oy = (vm.int("clock_oy").coerceIn(0, 1000)) / 1000f
         var clockSize by remember { mutableStateOf(IntSize.Zero) }
 
+        // WYSIWYG: giữ tâm đồng hồ tại (ox * cwPx, oy * chPx), không ép thu gọn khi đồng hồ lớn hơn màn hình
         Box(
             Modifier
+                .wrapContentSize(unbounded = true)
                 .onSizeChanged { clockSize = it }
                 .offset {
-                    val maxX = (cwPx - clockSize.width).toInt().coerceAtLeast(0)
-                    val maxY = (chPx - clockSize.height).toInt().coerceAtLeast(0)
                     IntOffset(
-                        ((ox * cwPx) - clockSize.width / 2f).roundToInt().coerceIn(0, maxX),
-                        ((oy * chPx) - clockSize.height / 2f).roundToInt().coerceIn(0, maxY)
+                        ((ox * cwPx) - clockSize.width / 2f).roundToInt(),
+                        ((oy * chPx) - clockSize.height / 2f).roundToInt()
                     )
                 }
         ) {
@@ -234,35 +246,36 @@ fun LockScreen(vm: DexViewModel) {
             )
         }
 
-        // Vòng mờ đếm ngược ở góc trên trái
-        Box(Modifier.padding(44.dp).size(62.dp).alpha(if (progress.value > 0f) 0.65f else 0f)) {
-            Canvas(Modifier.fillMaxSize()) {
-                val st = Stroke(4.dp.toPx(), cap = StrokeCap.Round)
-                drawArc(Color(0x33FFFFFF), 0f, 360f, false, style = st)
-                drawArc(Color(0xFFE7D0F5), -90f, 360f * progress.value, false, style = st)
+        if (vm.flag("lock_hint")) {
+            Column(
+                Modifier.align(Alignment.BottomCenter).padding(bottom = 32.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Icon(Icons.Default.Lock, null, tint = Color.White.copy(alpha = 0.65f), modifier = Modifier.size(24.dp))
+                Spacer(Modifier.height(6.dp))
+                Text("Chạm để mở khóa", color = Color.White.copy(alpha = 0.72f), fontSize = 14.sp)
             }
-            Text(
-                ceil(5 - (0.45f + progress.value * 4.55f)).toInt().coerceAtLeast(0).toString(),
-                Modifier.align(Alignment.Center),
-                color = Color.White,
-                fontSize = 24.sp
-            )
-        }
-        Column(Modifier.align(Alignment.BottomCenter).padding(bottom = 34.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Icon(Icons.Default.Lock, null, tint = Color.White.copy(.65f), modifier = Modifier.size(26.dp))
-            Spacer(Modifier.height(8.dp))
-            Text("Chạm để mở khóa · nhấn giữ 5 giây để chỉnh đồng hồ", color = Color.White.copy(.65f), fontSize = 14.sp)
         }
     }
 }
 
-/* ───────── CHỈNH SỬA ĐỒNG HỒ (kéo di chuyển + kéo giãn đủ 4 góc + tab Font/Style) ───────── */
+/* ───────── CHỈNH SỬA ĐỒNG HỒ (WYSIWYG 100%, kéo 4 góc 10%..3000%, thu gọn bảng < / >) ───────── */
 @Composable
-fun LockEdit(vm: DexViewModel) {
+fun LockEdit(vm: DexViewModel, onSystemBarsRehide: () -> Unit = {}) {
     val ctx = LocalContext.current
     var tab by remember { mutableStateOf(0) }
+    var sheetCollapsed by remember { mutableStateOf(false) }
+
+    fun finishEditing() {
+        vm.flushSave()
+        vm.screen = vm.editReturnScreen
+        onSystemBarsRehide()
+    }
+
+    BackHandler { finishEditing() }
 
     val wallpaperPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        onSystemBarsRehide()
         if (uri != null) {
             val mime = ctx.contentResolver.getType(uri) ?: ""
             val isVideo = mime.startsWith("video/")
@@ -283,24 +296,40 @@ fun LockEdit(vm: DexViewModel) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val containerW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
         val containerH = constraints.maxHeight.toFloat().coerceAtLeast(1f)
-        val editAreaH = (containerH * 0.56f).coerceAtLeast(240f)
+        var rootOrigin by remember { mutableStateOf(Offset.Zero) }
+
+        Box(Modifier.fillMaxSize().onGloballyPositioned { rootOrigin = it.positionInRoot() })
 
         LockWallpaper(
             wallpaperPath = vm.str("lock_wp_uri"),
             wallpaperType = vm.str("lock_wp_type"),
-            preset = vm.int("lock_wallpaper_preset")
+            preset = vm.int("lock_wallpaper_preset"),
+            isActive = vm.isScreenActive
         )
 
         val col = ClockColors[vm.int("clock_col").coerceIn(0, ClockColors.lastIndex)]
-        val scalePct = vm.int("clock_scale").coerceIn(40, 220)
-        val oxInt = vm.int("clock_ox").coerceIn(80, 920)
-        val oyInt = vm.int("clock_oy").coerceIn(80, 760)
-        val ox = oxInt / 1000f
-        val oy = oyInt / 1000f
-        val previewScale = (scalePct / 100f) * 0.62f
+        var draggingBody by remember { mutableStateOf(false) }
+        var resizingCorner by remember { mutableStateOf(false) }
+        var localOx by remember { mutableFloatStateOf(vm.int("clock_ox").coerceIn(0, 1000) / 1000f) }
+        var localOy by remember { mutableFloatStateOf(vm.int("clock_oy").coerceIn(0, 1000) / 1000f) }
+        var localScalePct by remember { mutableIntStateOf(vm.int("clock_scale").coerceIn(10, 3000)) }
 
-        // Đường gióng căn giữa nhẹ khi di chuyển gần tâm ngang
-        if (abs(ox - 0.5f) < 0.02f) {
+        LaunchedEffect(vm.int("clock_ox"), vm.int("clock_oy"), vm.int("clock_scale")) {
+            if (!draggingBody) {
+                localOx = vm.int("clock_ox").coerceIn(0, 1000) / 1000f
+                localOy = vm.int("clock_oy").coerceIn(0, 1000) / 1000f
+            }
+            if (!resizingCorner) {
+                localScalePct = vm.int("clock_scale").coerceIn(10, 3000)
+            }
+        }
+
+        val scale = localScalePct / 100f
+        val fontScale = scale.coerceIn(0.1f, 3.5f)
+        val extraZoom = (scale / fontScale).coerceAtLeast(0.1f)
+
+        // Đường gióng căn giữa ngang khi kéo gần tâm
+        if (abs(localOx - 0.5f) < 0.02f) {
             Box(
                 Modifier
                     .fillMaxHeight()
@@ -310,37 +339,76 @@ fun LockEdit(vm: DexViewModel) {
             )
         }
 
-        val currentScalePct by rememberUpdatedState(scalePct)
-        val currentOx by rememberUpdatedState(ox)
-        val currentOy by rememberUpdatedState(oy)
-        var frameSize by remember { mutableStateOf(IntSize.Zero) }
+        var clockBaseSize by remember { mutableStateOf(IntSize.Zero) }
+        val centerInContainer = Offset(localOx * containerW, localOy * containerH)
+        val visualW = (clockBaseSize.width * extraZoom).coerceAtLeast(48f)
+        val visualH = (clockBaseSize.height * extraZoom).coerceAtLeast(48f)
+
+        // Hiển thị đồng hồ y hệt LockScreen (WYSIWYG)
+        Box(
+            Modifier
+                .wrapContentSize(unbounded = true)
+                .onSizeChanged { clockBaseSize = it }
+                .offset {
+                    IntOffset(
+                        (centerInContainer.x - clockBaseSize.width / 2f).roundToInt(),
+                        (centerInContainer.y - clockBaseSize.height / 2f).roundToInt()
+                    )
+                }
+        ) {
+            ClockBlock(
+                style = vm.int("clock_style"),
+                color = col,
+                weight = vm.int("clock_wt"),
+                showWx = vm.flag("clock_wx"),
+                showDt = vm.flag("clock_dt"),
+                scale = scale,
+                fontPath = vm.str("clock_font_path")
+            )
+        }
+
+        // Khung chỉnh sửa & 4 tay nắm góc bao quanh kích thước hiển thị thật của đồng hồ (kéo thoải mái không giới hạn kích thước/vị trí)
+        val currentCenter by rememberUpdatedState(centerInContainer)
+        val currentScalePct by rememberUpdatedState(localScalePct)
+        val padPx = 28f
+        val frameW = (visualW + padPx * 2).roundToInt().coerceAtLeast(72)
+        val frameH = (visualH + padPx * 2).roundToInt().coerceAtLeast(72)
+        val frameLeft = (centerInContainer.x - frameW / 2f).roundToInt()
+        val frameTop = (centerInContainer.y - frameH / 2f).roundToInt()
 
         Box(
             Modifier
-                .onSizeChanged { frameSize = it }
-                .offset {
-                    val maxX = (containerW - frameSize.width).toInt().coerceAtLeast(0)
-                    val maxY = (editAreaH - frameSize.height).toInt().coerceAtLeast(0)
-                    IntOffset(
-                        ((ox * containerW) - frameSize.width / 2f).roundToInt().coerceIn(0, maxX),
-                        ((oy * containerH) - frameSize.height / 2f).roundToInt().coerceIn(0, maxY)
-                    )
-                }
+                .offset { IntOffset(frameLeft, frameTop) }
+                .size(
+                    with(androidx.compose.ui.platform.LocalDensity.current) { frameW.toDp() },
+                    with(androidx.compose.ui.platform.LocalDensity.current) { frameH.toDp() }
+                )
                 .pointerInput(containerW, containerH) {
-                    detectDragGestures { change, dragAmount ->
+                    detectDragGestures(
+                        onDragStart = { draggingBody = true },
+                        onDragEnd = {
+                            draggingBody = false
+                            vm.setInt("clock_ox", (localOx * 1000f).roundToInt())
+                            vm.setInt("clock_oy", (localOy * 1000f).roundToInt())
+                        },
+                        onDragCancel = {
+                            draggingBody = false
+                            vm.setInt("clock_ox", (localOx * 1000f).roundToInt())
+                            vm.setInt("clock_oy", (localOy * 1000f).roundToInt())
+                        }
+                    ) { change, dragAmount ->
                         change.consume()
-                        val rawX = (currentOx + dragAmount.x / containerW).coerceIn(0.10f, 0.90f)
-                        val rawY = (currentOy + dragAmount.y / containerH).coerceIn(0.10f, 0.52f)
-                        val snappedX = if (abs(rawX - 0.5f) < 0.02f) 0.5f else rawX
-                        vm.setInt("clock_ox", (snappedX * 1000f).roundToInt())
-                        vm.setInt("clock_oy", (rawY * 1000f).roundToInt())
+                        val rawX = (localOx + dragAmount.x / containerW).coerceIn(0.0f, 1.0f)
+                        val rawY = (localOy + dragAmount.y / containerH).coerceIn(0.0f, 1.0f)
+                        localOx = if (abs(rawX - 0.5f) < 0.02f) 0.5f else rawX
+                        localOy = rawY
                     }
                 }
                 .drawBehind {
-                    val r = CornerRadius(26.dp.toPx())
+                    val r = CornerRadius(24.dp.toPx())
                     drawRoundRect(Color(0xB38D8A93), Offset.Zero, size, r, Stroke(2.dp.toPx()))
-                    val l = 34.dp.toPx().coerceAtMost(size.minDimension * 0.28f)
-                    val sw = 4.5.dp.toPx()
+                    val l = 28.dp.toPx().coerceAtMost(size.minDimension * 0.28f)
+                    val sw = 4.dp.toPx()
                     listOf(
                         Offset(0f, 0f) to (1 to 1),
                         Offset(size.width, 0f) to (-1 to 1),
@@ -351,106 +419,192 @@ fun LockEdit(vm: DexViewModel) {
                         drawLine(Color.White, p, Offset(p.x, p.y + d.second * l), sw, StrokeCap.Round)
                     }
                 }
-                .padding(horizontal = 24.dp, vertical = 18.dp),
-            contentAlignment = Alignment.Center
         ) {
-            ClockBlock(
-                style = vm.int("clock_style"),
-                color = col,
-                weight = vm.int("clock_wt"),
-                showWx = vm.flag("clock_wx"),
-                showDt = vm.flag("clock_dt"),
-                scale = previewScale,
-                fontPath = vm.str("clock_font_path")
+            // 4 góc kéo giãn tỉ lệ theo khoảng cách từ tâm đồng hồ tới ngón tay (10% .. 3000%)
+            val handleAlignments = listOf(
+                Alignment.TopStart to Offset(-18f, -18f),
+                Alignment.TopEnd to Offset(18f, -18f),
+                Alignment.BottomStart to Offset(-18f, 18f),
+                Alignment.BottomEnd to Offset(18f, 18f)
             )
-
-            // 4 góc kéo giãn đủ hướng (TopStart, TopEnd, BottomStart, BottomEnd)
-            CornerResizeHandle(
-                modifier = Modifier.align(Alignment.TopStart).offset(x = (-22).dp, y = (-16).dp),
-                onDragDelta = { dx, dy ->
-                    val delta = (-(dx + dy) * 0.35f).roundToInt()
-                    vm.setInt("clock_scale", (currentScalePct + delta).coerceIn(40, 220))
-                }
-            )
-            CornerResizeHandle(
-                modifier = Modifier.align(Alignment.TopEnd).offset(x = 22.dp, y = (-16).dp),
-                onDragDelta = { dx, dy ->
-                    val delta = ((dx - dy) * 0.35f).roundToInt()
-                    vm.setInt("clock_scale", (currentScalePct + delta).coerceIn(40, 220))
-                }
-            )
-            CornerResizeHandle(
-                modifier = Modifier.align(Alignment.BottomStart).offset(x = (-22).dp, y = 16.dp),
-                onDragDelta = { dx, dy ->
-                    val delta = ((-dx + dy) * 0.35f).roundToInt()
-                    vm.setInt("clock_scale", (currentScalePct + delta).coerceIn(40, 220))
-                }
-            )
-            CornerResizeHandle(
-                modifier = Modifier.align(Alignment.BottomEnd).offset(x = 22.dp, y = 16.dp),
-                onDragDelta = { dx, dy ->
-                    val delta = ((dx + dy) * 0.35f).roundToInt()
-                    vm.setInt("clock_scale", (currentScalePct + delta).coerceIn(40, 220))
-                }
-            )
+            handleAlignments.forEach { (align, _) ->
+                CornerDistanceResizeHandle(
+                    modifier = Modifier.align(align),
+                    clockCenterInRoot = rootOrigin + currentCenter,
+                    currentScalePct = currentScalePct,
+                    onScaleStart = { resizingCorner = true },
+                    onScaleChange = { localScalePct = it },
+                    onScaleCommit = {
+                        resizingCorner = false
+                        vm.setInt("clock_scale", localScalePct)
+                    }
+                )
+            }
         }
 
-        Pill("Wallpapers", Modifier.align(Alignment.TopStart).padding(36.dp)) {
+        // Nhãn hiển thị % kích thước hiện tại khi đang kéo
+        if (resizingCorner || draggingBody) {
+            Box(
+                Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 34.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xCC11131C))
+                    .padding(horizontal = 16.dp, vertical = 6.dp)
+            ) {
+                Text(
+                    "Kích thước: $localScalePct%",
+                    color = Color.White,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+
+        Pill("Hình nền", Modifier.align(Alignment.TopStart).padding(28.dp)) {
             wallpaperPicker.launch(arrayOf("image/*", "video/*"))
         }
-        Pill("Done", Modifier.align(Alignment.TopEnd).padding(36.dp)) {
-            vm.screen = Screen.LOCK
+        Pill("Hoàn tất", Modifier.align(Alignment.TopEnd).padding(28.dp)) {
+            finishEditing()
         }
 
+        // Bảng tùy chỉnh phía dưới có nút < / > để hạ xuống / kéo lên lại tại đúng 1 vị trí
         Column(
-            Modifier.align(Alignment.BottomCenter).fillMaxWidth(0.75f).heightIn(min = 330.dp)
-                .clip(RoundedCornerShape(topStart = 33.dp, topEnd = 33.dp)).background(Color(0xFF262629)).padding(top = 14.dp)
+            Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth(if (sheetCollapsed) 0.42f else 0.78f)
+                .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                .background(Color(0xEB262629))
+                .pointerInput(Unit) { detectTapGestures { } }
+                .padding(top = 10.dp, bottom = 10.dp)
         ) {
-            Row(Modifier.padding(horizontal = 27.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                listOf("Font and colour", "Style").forEachIndexed { i, t ->
-                    Box(
-                        Modifier.weight(1f).height(45.dp).clip(CircleShape)
-                            .background(if (tab == i) Color(0xFF3A3A3E) else Color.Transparent).clickable { tab = i },
-                        contentAlignment = Alignment.Center
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 18.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                // Nút < (thu gọn) / > (mở rộng) cố định ở góc trên trái của bảng
+                Box(
+                    Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFF3A3A3E))
+                        .clickable { sheetCollapsed = !sheetCollapsed },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (sheetCollapsed) {
+                            Icons.AutoMirrored.Filled.KeyboardArrowRight
+                        } else {
+                            Icons.AutoMirrored.Filled.KeyboardArrowLeft
+                        },
+                        contentDescription = if (sheetCollapsed) "Mở rộng bảng chỉnh sửa" else "Thu gọn bảng chỉnh sửa",
+                        tint = Color.White,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+
+                if (sheetCollapsed) {
+                    Text(
+                        "Mở bảng chỉnh sửa ($localScalePct%)",
+                        color = Color.White.copy(alpha = 0.88f),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable { sheetCollapsed = false }
+                            .padding(horizontal = 12.dp)
+                    )
+                } else {
+                    Row(
+                        Modifier.weight(1f).padding(start = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Text(
-                            t,
-                            color = if (tab == i) Color.White else Color(0xFFB0B0B6),
-                            fontSize = 19.sp,
-                            fontWeight = if (tab == i) FontWeight.SemiBold else FontWeight.Normal
-                        )
+                        listOf("Font & Màu", "Kiểu đồng hồ").forEachIndexed { i, t ->
+                            Box(
+                                Modifier
+                                    .weight(1f)
+                                    .height(40.dp)
+                                    .clip(CircleShape)
+                                    .background(if (tab == i) Color(0xFF3A3A3E) else Color.Transparent)
+                                    .clickable { tab = i },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    t,
+                                    color = if (tab == i) Color.White else Color(0xFFB0B0B6),
+                                    fontSize = 15.sp,
+                                    fontWeight = if (tab == i) FontWeight.SemiBold else FontWeight.Normal
+                                )
+                            }
+                        }
                     }
                 }
             }
-            Spacer(Modifier.height(14.dp))
-            Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFF3C3C41)))
-            Row(Modifier.padding(24.dp)) {
-                if (tab == 0) FontTab(vm, Modifier.weight(1f)) else StyleTab(vm, Modifier.weight(1f))
+
+            AnimatedVisibility(
+                visible = !sheetCollapsed,
+                enter = expandVertically(),
+                exit = shrinkVertically()
+            ) {
+                Column {
+                    Spacer(Modifier.height(10.dp))
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFF3C3C41)))
+                    Row(Modifier.padding(horizontal = 22.dp, vertical = 16.dp)) {
+                        if (tab == 0) FontTab(vm, Modifier.weight(1f), onSystemBarsRehide)
+                        else StyleTab(vm, Modifier.weight(1f))
+                    }
+                }
             }
         }
     }
 }
 
 @Composable
-private fun CornerResizeHandle(
+private fun CornerDistanceResizeHandle(
     modifier: Modifier = Modifier,
-    onDragDelta: (Float, Float) -> Unit
+    clockCenterInRoot: Offset,
+    currentScalePct: Int,
+    onScaleStart: () -> Unit,
+    onScaleChange: (Int) -> Unit,
+    onScaleCommit: () -> Unit
 ) {
-    val latestOnDrag by rememberUpdatedState(onDragDelta)
+    val latestCenter by rememberUpdatedState(clockCenterInRoot)
+    val latestScale by rememberUpdatedState(currentScalePct)
+    var handleOriginInRoot by remember { mutableStateOf(Offset.Zero) }
+
     Box(
         modifier = modifier
-            .size(36.dp)
+            .size(40.dp)
+            .onGloballyPositioned { handleOriginInRoot = it.positionInRoot() }
             .pointerInput(Unit) {
-                detectDragGestures { change, dragAmount ->
+                var startScale = 100
+                var startDist = 100f
+                var fingerInRoot = Offset.Zero
+
+                detectDragGestures(
+                    onDragStart = { localOffset ->
+                        onScaleStart()
+                        startScale = latestScale
+                        fingerInRoot = handleOriginInRoot + localOffset
+                        startDist = (fingerInRoot - latestCenter).getDistance().coerceAtLeast(16f)
+                    },
+                    onDragEnd = { onScaleCommit() },
+                    onDragCancel = { onScaleCommit() }
+                ) { change, dragAmount ->
                     change.consume()
-                    latestOnDrag(dragAmount.x, dragAmount.y)
+                    fingerInRoot += dragAmount
+                    val curDist = (fingerInRoot - latestCenter).getDistance().coerceAtLeast(4f)
+                    val ratio = curDist / startDist
+                    val next = (startScale * ratio).roundToInt().coerceIn(10, 3000)
+                    onScaleChange(next)
                 }
             },
         contentAlignment = Alignment.Center
     ) {
         Box(
             Modifier
-                .size(14.dp)
+                .size(16.dp)
                 .clip(CircleShape)
                 .background(Color(0xFF1A1E28))
                 .border(2.dp, Color.White, CircleShape)
@@ -461,20 +615,23 @@ private fun CornerResizeHandle(
 @Composable
 private fun Pill(t: String, m: Modifier, onClick: () -> Unit) =
     Box(
-        m.height(51.dp).clip(CircleShape).background(Color(0xC90E0D12)).clickable { onClick() }.padding(horizontal = 26.dp),
+        m.height(46.dp).clip(CircleShape).background(Color(0xC90E0D12)).clickable { onClick() }.padding(horizontal = 22.dp),
         contentAlignment = Alignment.Center
     ) {
-        Text(t, color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
+        Text(t, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
     }
 
 @Composable
-private fun FontTab(vm: DexViewModel, modifier: Modifier) {
+private fun FontTab(vm: DexViewModel, modifier: Modifier, onSystemBarsRehide: () -> Unit) {
     val ctx = LocalContext.current
     val customFontPath = vm.str("clock_font_path")
     val hasCustomFont = customFontPath.isNotBlank() && File(customFontPath).exists()
     val customFamily = remember(customFontPath) { resolveClockFont(customFontPath) }
+    var localWt by remember { mutableIntStateOf(vm.int("clock_wt").coerceIn(300, 700)) }
+    LaunchedEffect(vm.int("clock_wt")) { localWt = vm.int("clock_wt").coerceIn(300, 700) }
 
     val fontPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        onSystemBarsRehide()
         if (uri != null) {
             val saved = copyUriToInternalFile(
                 ctx,
@@ -494,28 +651,28 @@ private fun FontTab(vm: DexViewModel, modifier: Modifier) {
 
     Row(modifier, horizontalArrangement = Arrangement.spacedBy(24.dp)) {
         Column(Modifier.weight(1f)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
                 listOf(300, 500, 700).forEach { w ->
-                    val sel = !hasCustomFont && vm.int("clock_wt") == w
+                    val sel = !hasCustomFont && localWt == w
                     Box(
                         Modifier
-                            .size(60.dp)
+                            .size(54.dp)
                             .clip(CircleShape)
                             .background(if (sel) Color(0xFF4271E8) else Color(0xFF333336))
                             .clickable {
                                 vm.setStr("clock_font_path", "")
+                                localWt = w
                                 vm.setInt("clock_wt", w)
                             },
                         contentAlignment = Alignment.Center
                     ) {
                         if (sel) Icon(Icons.Default.Check, null, tint = Color.White)
-                        else Text("12", color = Color.White, fontSize = 23.sp, fontWeight = FontWeight(w))
+                        else Text("12", color = Color.White, fontSize = 21.sp, fontWeight = FontWeight(w))
                     }
                 }
-                // Tùy chọn thứ 4: Custom Font (chọn file .ttf / .otf từ thiết bị)
                 Box(
                     Modifier
-                        .size(60.dp)
+                        .size(54.dp)
                         .clip(CircleShape)
                         .background(if (hasCustomFont) Color(0xFF4271E8) else Color(0xFF333336))
                         .border(
@@ -530,12 +687,12 @@ private fun FontTab(vm: DexViewModel, modifier: Modifier) {
                         Text(
                             "Aa",
                             color = Color.White,
-                            fontSize = 22.sp,
+                            fontSize = 20.sp,
                             fontFamily = customFamily,
                             fontWeight = FontWeight.SemiBold
                         )
                     } else {
-                        Icon(Icons.Default.Add, contentDescription = "Custom font", tint = Color.White, modifier = Modifier.size(26.dp))
+                        Icon(Icons.Default.Add, contentDescription = "Custom font", tint = Color.White, modifier = Modifier.size(24.dp))
                     }
                 }
             }
@@ -546,7 +703,7 @@ private fun FontTab(vm: DexViewModel, modifier: Modifier) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    if (hasCustomFont) "Đang dùng Custom Font (chạm Aa để đổi file)" else "Tùy chọn 4 (+): thêm file font .ttf / .otf",
+                    if (hasCustomFont) "Đang dùng Custom Font (chạm Aa để đổi)" else "Tùy chọn 4 (+): thêm font .ttf / .otf",
                     color = Color(0xFFB0B0B6),
                     fontSize = 11.sp
                 )
@@ -565,17 +722,25 @@ private fun FontTab(vm: DexViewModel, modifier: Modifier) {
                     }
                 }
             }
-            Slider(vm.int("clock_wt").toFloat(), { vm.setInt("clock_wt", it.toInt()) }, valueRange = 300f..700f)
+            Slider(
+                value = localWt.toFloat(),
+                onValueChange = {
+                    localWt = it.toInt()
+                    vm.setInt("clock_wt", localWt, saveNow = false)
+                },
+                onValueChangeFinished = { vm.scheduleSave() },
+                valueRange = 300f..700f
+            )
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("Thin", color = Color(0xFFB0B0B6), fontSize = 11.sp)
-                Text("Bold", color = Color(0xFFB0B0B6), fontSize = 11.sp)
+                Text("Mảnh", color = Color(0xFFB0B0B6), fontSize = 11.sp)
+                Text("Đậm", color = Color(0xFFB0B0B6), fontSize = 11.sp)
             }
         }
-        Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             ClockColors.forEachIndexed { i, c ->
                 Box(
                     Modifier
-                        .size(34.dp)
+                        .size(32.dp)
                         .clip(CircleShape)
                         .background(c)
                         .border(if (vm.int("clock_col") == i) 2.dp else 0.dp, Color.White, CircleShape)
@@ -588,25 +753,30 @@ private fun FontTab(vm: DexViewModel, modifier: Modifier) {
 
 @Composable
 private fun StyleTab(vm: DexViewModel, modifier: Modifier) = Row(modifier, horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-    Row(Modifier.weight(1.3f), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+    Row(Modifier.weight(1.3f), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         listOf("01\n07", "1:07", "1:07 Sat 7 Dec", "1:07\nSat").forEachIndexed { i, t ->
             val sel = vm.int("clock_style") == i
             Box(
-                Modifier.size(92.dp).clip(RoundedCornerShape(28.dp))
+                Modifier.size(82.dp).clip(RoundedCornerShape(24.dp))
                     .background(if (sel) Color(0xFF4271E8) else Color(0xFF333336))
                     .clickable { vm.setInt("clock_style", i) },
                 contentAlignment = Alignment.Center
             ) {
-                Text(t, color = Color.White, fontSize = if (i == 2) 9.sp else 22.sp, textAlign = TextAlign.Center, lineHeight = 22.sp)
+                Text(t, color = Color.White, fontSize = if (i == 2) 9.sp else 20.sp, textAlign = TextAlign.Center, lineHeight = 20.sp)
             }
         }
     }
     Column(Modifier.weight(1f)) {
-        listOf("clock_wx" to "Show weather information", "clock_dt" to "Show date above clock").forEach { (k, label) ->
-            Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(label, Modifier.weight(1f), color = Color.White, fontSize = 18.sp)
-                DexToggle(vm.flag(k), { vm.setFlag(k, it) }, onColor = Color(0xFF9AA3B8))
+        Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Hiển thị ngày trên đồng hồ", Modifier.weight(1f), color = Color.White, fontSize = 15.sp)
+            DexToggle(vm.flag("clock_dt"), { vm.setFlag("clock_dt", it) }, onColor = Color(0xFF9AA3B8))
+        }
+        Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Hiển thị thời tiết", color = Color.White.copy(alpha = 0.55f), fontSize = 15.sp)
+                Text("Chưa có nguồn thời tiết thật", color = Color(0xFF9E9EA8), fontSize = 10.sp)
             }
+            DexToggle(vm.flag("clock_wx"), { vm.setFlag("clock_wx", it) }, onColor = Color(0xFF9AA3B8))
         }
     }
 }

@@ -1,21 +1,36 @@
 package com.example.dexlauncher.ui
 
+import android.Manifest
+import android.app.NotificationManager
+import android.bluetooth.BluetoothManager
+import android.content.BroadcastReceiver
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.database.ContentObserver
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
+import android.location.LocationManager
 import android.media.AudioManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.net.Uri
+import android.net.wifi.WifiManager
+import android.nfc.NfcAdapter
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.PowerManager
 import android.provider.Settings
+import android.telephony.TelephonyManager
 import android.widget.Toast
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
@@ -24,6 +39,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -33,14 +50,16 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
@@ -48,12 +67,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
+import androidx.core.content.ContextCompat
 import com.example.dexlauncher.DexViewModel
 import com.example.dexlauncher.FreeformLauncher
-import com.example.dexlauncher.Screen
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.withTimeoutOrNull
-import kotlin.math.ceil
 
 private val Glass = Color(0x1FFFFFFF)
 private val Lilac = Color(0xFFC2B2F6)
@@ -62,25 +79,140 @@ private val BlueAccent = Color(0xFF7BA3F7)
 private data class QuickTileDef(val key: String, val label: String, val icon: ImageVector)
 
 private val AllQuickTiles = listOf(
-    QuickTileDef("qs_vib", "Vibrate", Icons.Default.Vibration),
-    QuickTileDef("qs_data", "Mobile data", Icons.Default.SwapVert),
-    QuickTileDef("qs_dark", "Dark mode", Icons.Default.DarkMode),
-    QuickTileDef("qs_rec", "Screen recorder", Icons.Default.ScreenshotMonitor),
-    QuickTileDef("qs_mir", "Mirroring", Icons.Default.Cast),
-    QuickTileDef("qs_lock", "Lock screen", Icons.Default.Lock),
-    QuickTileDef("qs_rot", "Auto rotate", Icons.Default.ScreenRotation),
+    QuickTileDef("qs_flash", "Đèn pin", Icons.Default.FlashlightOn),
+    QuickTileDef("qs_rot", "Tự xoay", Icons.Default.ScreenRotation),
+    QuickTileDef("qs_dnd", "Không làm phiền", Icons.Default.DoNotDisturbOn),
+    QuickTileDef("qs_vib", "Chuông / Rung", Icons.Default.Vibration),
+    QuickTileDef("qs_wifi", "Wi-Fi", Icons.Default.Wifi),
+    QuickTileDef("qs_data", "Dữ liệu di động", Icons.Default.SwapVert),
+    QuickTileDef("qs_bt", "Bluetooth", Icons.Default.Bluetooth),
+    QuickTileDef("qs_airplane", "Chế độ máy bay", Icons.Default.AirplanemodeActive),
+    QuickTileDef("qs_location", "Vị trí", Icons.Default.LocationOn),
+    QuickTileDef("qs_nfc", "NFC", Icons.Default.Nfc),
+    QuickTileDef("qs_hotspot", "Điểm phát sóng", Icons.Default.WifiTethering),
+    QuickTileDef("qs_saver", "Tiết kiệm pin", Icons.Default.BatterySaver),
+    QuickTileDef("qs_dark", "Chế độ tối", Icons.Default.DarkMode),
+    QuickTileDef("qs_mir", "Phản chiếu", Icons.Default.Cast),
+    QuickTileDef("qs_rec", "Quay màn hình", Icons.Default.ScreenshotMonitor),
+    QuickTileDef("qs_lock", "Khóa màn hình", Icons.Default.Lock),
     QuickTileDef("qs_freeform", "Freeform", Icons.Default.OpenInNew),
-    QuickTileDef("qs_settings", "DeX Settings", Icons.Default.Settings),
-    QuickTileDef("qs_flash", "Flashlight", Icons.Default.FlashlightOn),
-    QuickTileDef("qs_dnd", "Do Not Disturb", Icons.Default.DoNotDisturbOn),
-    QuickTileDef("qs_saver", "Power saving", Icons.Default.BatterySaver)
+    QuickTileDef("qs_settings", "Cài đặt DeX", Icons.Default.Settings)
 )
 
+private val SectionLabels = mapOf(
+    "wifi_bt" to ("Kết nối & Chế độ chuông" to "qs_show_wifi"),
+    "tiles" to ("Lưới nút bật nhanh" to "qs_show_tiles"),
+    "sliders" to ("Âm lượng & Độ sáng" to "qs_show_sliders"),
+    "media" to ("Đầu ra âm thanh (Media)" to "qs_show_media")
+)
+
+private data class SystemQuickState(
+    val mediaVol: Int = 0,
+    val mediaMax: Int = 15,
+    val ringVol: Int = 0,
+    val ringMax: Int = 7,
+    val notifVol: Int = 0,
+    val notifMax: Int = 7,
+    val alarmVol: Int = 0,
+    val alarmMax: Int = 7,
+    val ringerMode: Int = AudioManager.RINGER_MODE_NORMAL,
+    val brightness: Int = 128,
+    val autoBrightness: Boolean = false,
+    val autoRotate: Boolean = false,
+    val dndOn: Boolean = false,
+    val wifiOn: Boolean = false,
+    val wifiConnected: Boolean = false,
+    val mobileDataOn: Boolean = false,
+    val btOn: Boolean = false,
+    val airplaneOn: Boolean = false,
+    val locationOn: Boolean = false,
+    val nfcOn: Boolean = false,
+    val hotspotOn: Boolean = false,
+    val powerSaverOn: Boolean = false,
+    val darkModeOn: Boolean = false
+)
+
+private fun readSystemQuickState(ctx: Context): SystemQuickState {
+    val am = ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+    val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+    val wm = ctx.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+    val pm = ctx.getSystemService(Context.POWER_SERVICE) as? PowerManager
+    val lm = ctx.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+
+    val mediaMax = runCatching { am?.getStreamMaxVolume(AudioManager.STREAM_MUSIC)?.coerceAtLeast(1) }.getOrNull() ?: 15
+    val ringMax = runCatching { am?.getStreamMaxVolume(AudioManager.STREAM_RING)?.coerceAtLeast(1) }.getOrNull() ?: 7
+    val notifMax = runCatching { am?.getStreamMaxVolume(AudioManager.STREAM_NOTIFICATION)?.coerceAtLeast(1) }.getOrNull() ?: 7
+    val alarmMax = runCatching { am?.getStreamMaxVolume(AudioManager.STREAM_ALARM)?.coerceAtLeast(1) }.getOrNull() ?: 7
+
+    val btEnabled = runCatching {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            ContextCompat.checkSelfPermission(ctx, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
+        ) {
+            false
+        } else {
+            val bm = ctx.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+            bm?.adapter?.isEnabled == true
+        }
+    }.getOrDefault(false)
+
+    val mobileData = runCatching {
+        val activeCaps = cm?.getNetworkCapabilities(cm.activeNetwork)
+        val viaNet = activeCaps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true
+        val tm = ctx.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
+        val viaTm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            runCatching { tm?.isDataEnabled == true }.getOrDefault(false)
+        } else false
+        viaNet || viaTm
+    }.getOrDefault(false)
+
+    val hotspotEnabled = runCatching {
+        val m = wm?.javaClass?.getDeclaredMethod("isWifiApEnabled")
+        m?.isAccessible = true
+        (m?.invoke(wm) as? Boolean) == true
+    }.getOrDefault(false)
+
+    val locationEnabled = runCatching {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            lm?.isLocationEnabled == true
+        } else {
+            @Suppress("DEPRECATION")
+            Settings.Secure.getInt(ctx.contentResolver, Settings.Secure.LOCATION_MODE, 0) != 0
+        }
+    }.getOrDefault(false)
+
+    return SystemQuickState(
+        mediaVol = runCatching { am?.getStreamVolume(AudioManager.STREAM_MUSIC) }.getOrNull() ?: 0,
+        mediaMax = mediaMax,
+        ringVol = runCatching { am?.getStreamVolume(AudioManager.STREAM_RING) }.getOrNull() ?: 0,
+        ringMax = ringMax,
+        notifVol = runCatching { am?.getStreamVolume(AudioManager.STREAM_NOTIFICATION) }.getOrNull() ?: 0,
+        notifMax = notifMax,
+        alarmVol = runCatching { am?.getStreamVolume(AudioManager.STREAM_ALARM) }.getOrNull() ?: 0,
+        alarmMax = alarmMax,
+        ringerMode = runCatching { am?.ringerMode }.getOrNull() ?: AudioManager.RINGER_MODE_NORMAL,
+        brightness = runCatching { Settings.System.getInt(ctx.contentResolver, Settings.System.SCREEN_BRIGHTNESS, 128) }.getOrDefault(128).coerceIn(0, 255),
+        autoBrightness = runCatching { Settings.System.getInt(ctx.contentResolver, Settings.System.SCREEN_BRIGHTNESS_MODE, 0) }.getOrDefault(0) == Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC,
+        autoRotate = runCatching { Settings.System.getInt(ctx.contentResolver, Settings.System.ACCELEROMETER_ROTATION, 0) }.getOrDefault(0) == 1,
+        dndOn = runCatching { nm != null && nm.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_ALL }.getOrDefault(false),
+        wifiOn = runCatching { wm?.isWifiEnabled == true }.getOrDefault(false),
+        wifiConnected = FreeformLauncher.isWifiConnected(ctx),
+        mobileDataOn = mobileData,
+        btOn = btEnabled,
+        airplaneOn = runCatching { Settings.Global.getInt(ctx.contentResolver, Settings.Global.AIRPLANE_MODE_ON, 0) }.getOrDefault(0) == 1,
+        locationOn = locationEnabled,
+        nfcOn = runCatching { NfcAdapter.getDefaultAdapter(ctx)?.isEnabled == true }.getOrDefault(false),
+        hotspotOn = hotspotEnabled,
+        powerSaverOn = runCatching { pm?.isPowerSaveMode == true }.getOrDefault(false),
+        darkModeOn = (ctx.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+    )
+}
+
 /**
- * Quick panel:
- *  - Wi-Fi & Bluetooth xử lý ngay trong giao diện panel (không đá văng sang Cài đặt Samsung ngoài ý muốn)
- *  - Giữ 5 giây ở bất kỳ đâu trên QuickPanel (hoặc bấm nút bút) -> vào Chế độ chỉnh sửa (thêm/xóa/sắp xếp nút & ẩn/hiện thanh)
- *  - Vuốt lên/xuống trên tay cầm để đóng nhanh
+ * Quick Panel đồng bộ trực tiếp với API hệ thống Android:
+ *  - Âm lượng Media / Chuông / Thông báo / Báo thức + Độ sáng màn hình & Tự động
+ *  - Chế độ chuông (Âm thanh / Rung / Im lặng), Đèn pin (CameraManager), Tự xoay, DND, Wi-Fi, Dữ liệu, Bluetooth, Máy bay, Vị trí, NFC, Hotspot, Tiết kiệm pin, Tối, Cast, Quay màn hình...
+ *  - Chỉnh sửa bố cục bằng nút bút: kéo-thả đổi vị trí nút (kèm < >), ẩn/hiện & sắp xếp từng khối.
  */
 @Composable
 fun QuickPanel(
@@ -88,64 +220,275 @@ fun QuickPanel(
     onClose: () -> Unit,
     onOpenSettings: () -> Unit = {},
     anchoredTop: Boolean = false,
+    onSystemBarsRehide: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val ctx = LocalContext.current
-    val haptic = LocalHapticFeedback.current
-    val am = remember { ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
+    val am = remember { ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager }
+    val nm = remember { ctx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager }
+    val camMgr = remember { ctx.getSystemService(Context.CAMERA_SERVICE) as? CameraManager }
 
     var isEditMode by remember { mutableStateOf(false) }
-    var wifiPanelExpanded by remember { mutableStateOf(false) }
-    var wifiOnLocal by remember { mutableStateOf(FreeformLauncher.isWifiConnected(ctx)) }
-    var btOnLocal by remember { mutableStateOf(true) }
+    var state by remember { mutableStateOf(readSystemQuickState(ctx)) }
+    var torchOn by remember { mutableStateOf(false) }
+    var swipeCloseAccum by remember { mutableFloatStateOf(0f) }
 
-    // Đếm giữ 5 giây để vào chế độ chỉnh sửa Quick Panel
-    var holding by remember { mutableStateOf(false) }
-    val holdProgress = remember { Animatable(0f) }
-    LaunchedEffect(holding) {
-        if (holding) {
-            delay(450)
-            holdProgress.snapTo(0.001f)
-            holdProgress.animateTo(1f, tween(4550, easing = LinearEasing))
-        } else {
-            holdProgress.snapTo(0f)
+    val torchCameraId = remember {
+        runCatching {
+            camMgr?.cameraIdList?.firstOrNull { id ->
+                val chars = camMgr.getCameraCharacteristics(id)
+                val hasFlash = chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+                val lensFacing = chars.get(CameraCharacteristics.LENS_FACING)
+                hasFlash && lensFacing == CameraCharacteristics.LENS_FACING_BACK
+            } ?: camMgr?.cameraIdList?.firstOrNull { id ->
+                camMgr.getCameraCharacteristics(id).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+            }
+        }.getOrNull()
+    }
+
+    // Đăng ký Receiver + ContentObserver + TorchCallback liên tục khi QuickPanel mở; dọn sạch khi đóng
+    DisposableEffect(ctx) {
+        state = readSystemQuickState(ctx)
+
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(c: Context?, i: Intent?) {
+                state = readSystemQuickState(ctx)
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction("android.media.VOLUME_CHANGED_ACTION")
+            addAction(AudioManager.RINGER_MODE_CHANGED_ACTION)
+            addAction(WifiManager.WIFI_STATE_CHANGED_ACTION)
+            @Suppress("DEPRECATION")
+            addAction(ConnectivityManager.CONNECTIVITY_ACTION)
+            addAction(Intent.ACTION_AIRPLANE_MODE_CHANGED)
+            addAction(LocationManager.PROVIDERS_CHANGED_ACTION)
+            addAction(NfcAdapter.ACTION_ADAPTER_STATE_CHANGED)
+            addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
+            addAction(NotificationManager.ACTION_INTERRUPTION_FILTER_CHANGED)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                addAction(NotificationManager.ACTION_NOTIFICATION_POLICY_ACCESS_GRANTED_CHANGED)
+            }
+            addAction("android.bluetooth.adapter.action.STATE_CHANGED")
+        }
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                ctx.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
+            } else {
+                @Suppress("UnspecifiedRegisterReceiverFlag")
+                ctx.registerReceiver(receiver, filter)
+            }
+        }
+
+        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                state = readSystemQuickState(ctx)
+            }
+        }
+        runCatching {
+            ctx.contentResolver.registerContentObserver(Settings.System.CONTENT_URI, true, observer)
+        }
+
+        val torchCallback = object : CameraManager.TorchCallback() {
+            override fun onTorchModeChanged(cameraId: String, enabled: Boolean) {
+                if (cameraId == torchCameraId) torchOn = enabled
+            }
+        }
+        runCatching { camMgr?.registerTorchCallback(torchCallback, Handler(Looper.getMainLooper())) }
+
+        onDispose {
+            runCatching { ctx.unregisterReceiver(receiver) }
+            runCatching { ctx.contentResolver.unregisterContentObserver(observer) }
+            runCatching { camMgr?.unregisterTorchCallback(torchCallback) }
         }
     }
 
-    var swipeCloseAccum by remember { mutableFloatStateOf(0f) }
+    fun refreshState() {
+        state = readSystemQuickState(ctx)
+    }
 
-    Box(
-        modifier
-            .width(326.dp)
-            .heightIn(max = 560.dp)
-            .clip(RoundedCornerShape(22.dp))
-            .background(Color(0xF02B2B45))
-            .border(1.dp, Color(0x28FFFFFF), RoundedCornerShape(22.dp))
-            .pointerInput(isEditMode) {
-                if (isEditMode) return@pointerInput
-                awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
-                    val t0 = System.currentTimeMillis()
-                    holding = true
-                    val touchSlop = viewConfiguration.touchSlop * 2f
-                    val stoppedEarly = withTimeoutOrNull(5000L) {
-                        while (true) {
-                            val event = awaitPointerEvent()
-                            val change = event.changes.firstOrNull { it.id == down.id } ?: return@withTimeoutOrNull true
-                            if (!change.pressed) return@withTimeoutOrNull true
-                            if ((change.position - down.position).getDistance() > touchSlop) {
-                                return@withTimeoutOrNull true
-                            }
-                        }
-                    }
-                    holding = false
-                    val dt = System.currentTimeMillis() - t0
-                    if (stoppedEarly == null && dt >= 4900L) {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        isEditMode = true
+    fun openSystemActivity(intent: Intent, fallbackMsg: String) {
+        val ok = runCatching {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            ctx.startActivity(intent)
+            true
+        }.getOrDefault(false)
+        if (!ok) Toast.makeText(ctx, fallbackMsg, Toast.LENGTH_SHORT).show()
+    }
+
+    fun ensureWriteSettings(): Boolean {
+        if (Settings.System.canWrite(ctx)) return true
+        Toast.makeText(ctx, "Hãy cấp quyền Ghi cài đặt hệ thống để chỉnh trực tiếp", Toast.LENGTH_SHORT).show()
+        openSystemActivity(
+            Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:${ctx.packageName}")),
+            "Không thể mở trang cấp quyền Ghi cài đặt"
+        )
+        return false
+    }
+
+    fun ensureDndPolicy(): Boolean {
+        if (nm != null && nm.isNotificationPolicyAccessGranted) return true
+        Toast.makeText(ctx, "Hãy cấp quyền Không làm phiền (DND) để bật chế độ Im lặng", Toast.LENGTH_SHORT).show()
+        openSystemActivity(
+            Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS),
+            "Không thể mở cài đặt Không làm phiền"
+        )
+        return false
+    }
+
+    fun setStreamVol(stream: Int, pctFraction: Float, maxVol: Int) {
+        val target = (pctFraction * maxVol).toInt().coerceIn(0, maxVol)
+        runCatching {
+            am?.setStreamVolume(stream, target, 0)
+            refreshState()
+        }.onFailure {
+            Toast.makeText(ctx, "Không điều chỉnh được mức âm lượng này", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun applyRingerMode(mode: Int) {
+        if (mode == AudioManager.RINGER_MODE_SILENT && !ensureDndPolicy()) return
+        runCatching {
+            am?.ringerMode = mode
+            refreshState()
+        }.onFailure {
+            Toast.makeText(ctx, "Không thể đổi chế độ chuông", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun handleTileClick(key: String) {
+        when (key) {
+            "qs_flash" -> {
+                val id = torchCameraId
+                if (id == null || camMgr == null) {
+                    Toast.makeText(ctx, "Thiết bị không có đèn flash", Toast.LENGTH_SHORT).show()
+                } else {
+                    runCatching {
+                        camMgr.setTorchMode(id, !torchOn)
+                    }.onFailure {
+                        Toast.makeText(ctx, "Không thể bật/tắt đèn pin lúc này", Toast.LENGTH_SHORT).show()
                     }
                 }
             }
+            "qs_rot" -> {
+                if (ensureWriteSettings()) {
+                    runCatching {
+                        Settings.System.putInt(ctx.contentResolver, Settings.System.ACCELEROMETER_ROTATION, if (state.autoRotate) 0 else 1)
+                        refreshState()
+                    }.onFailure { Toast.makeText(ctx, "Không thể đổi tự xoay", Toast.LENGTH_SHORT).show() }
+                }
+            }
+            "qs_dnd" -> {
+                if (ensureDndPolicy()) {
+                    runCatching {
+                        val next = if (state.dndOn) NotificationManager.INTERRUPTION_FILTER_ALL else NotificationManager.INTERRUPTION_FILTER_PRIORITY
+                        nm?.setInterruptionFilter(next)
+                        refreshState()
+                    }.onFailure { Toast.makeText(ctx, "Không thể bật/tắt Không làm phiền", Toast.LENGTH_SHORT).show() }
+                }
+            }
+            "qs_vib" -> {
+                val next = when (state.ringerMode) {
+                    AudioManager.RINGER_MODE_NORMAL -> AudioManager.RINGER_MODE_VIBRATE
+                    AudioManager.RINGER_MODE_VIBRATE -> AudioManager.RINGER_MODE_SILENT
+                    else -> AudioManager.RINGER_MODE_NORMAL
+                }
+                applyRingerMode(next)
+            }
+            "qs_wifi" -> {
+                val act = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) Settings.Panel.ACTION_WIFI else Settings.ACTION_WIFI_SETTINGS
+                openSystemActivity(Intent(act), "Không mở được bảng Wi-Fi")
+            }
+            "qs_data" -> {
+                val act = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) Settings.Panel.ACTION_INTERNET_CONNECTIVITY else Settings.ACTION_DATA_ROAMING_SETTINGS
+                openSystemActivity(Intent(act), "Không mở được cài đặt Dữ liệu di động")
+            }
+            "qs_bt" -> openSystemActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS), "Không mở được cài đặt Bluetooth")
+            "qs_airplane" -> openSystemActivity(Intent(Settings.ACTION_AIRPLANE_MODE_SETTINGS), "Không mở được Chế độ máy bay")
+            "qs_location" -> openSystemActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS), "Không mở được cài đặt Vị trí")
+            "qs_nfc" -> {
+                if (NfcAdapter.getDefaultAdapter(ctx) == null) {
+                    Toast.makeText(ctx, "Thiết bị không hỗ trợ NFC", Toast.LENGTH_SHORT).show()
+                } else {
+                    openSystemActivity(Intent(Settings.ACTION_NFC_SETTINGS), "Không mở được cài đặt NFC")
+                }
+            }
+            "qs_hotspot" -> {
+                val started = runCatching {
+                    ctx.startActivity(Intent("android.settings.TETHER_SETTINGS").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    true
+                }.getOrDefault(false)
+                if (!started) openSystemActivity(Intent(Settings.ACTION_WIRELESS_SETTINGS), "Không mở được cài đặt Điểm phát sóng")
+            }
+            "qs_saver" -> openSystemActivity(Intent(Settings.ACTION_BATTERY_SAVER_SETTINGS), "Không mở được cài đặt Tiết kiệm pin")
+            "qs_dark" -> openSystemActivity(Intent(Settings.ACTION_DISPLAY_SETTINGS), "Không mở được cài đặt Hiển thị / Chế độ tối")
+            "qs_mir" -> openSystemActivity(Intent(Settings.ACTION_CAST_SETTINGS), "Thiết bị không có cài đặt Phản chiếu / Cast")
+            "qs_rec" -> {
+                val candidates = listOf(
+                    Intent("android.intent.action.SCREEN_RECORD"),
+                    Intent().setComponent(ComponentName("com.android.systemui", "com.android.systemui.screenrecord.ScreenRecordDialogActivity")),
+                    Intent().setComponent(ComponentName("com.samsung.android.app.smartcapture", "com.samsung.android.app.smartcapture.screenrecorder.ScreenRecorderActivity"))
+                )
+                val ok = candidates.any { intent ->
+                    runCatching {
+                        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        ctx.startActivity(intent)
+                        true
+                    }.getOrDefault(false)
+                }
+                if (!ok) {
+                    Toast.makeText(ctx, "Hãy dùng nút Quay màn hình trong thanh thông báo hệ thống Android", Toast.LENGTH_SHORT).show()
+                }
+            }
+            "qs_lock" -> {
+                onClose()
+                onSystemBarsRehide()
+                vm.lockNow()
+            }
+            "qs_freeform" -> vm.toggle("launch_freeform")
+            "qs_settings" -> {
+                onClose()
+                onOpenSettings()
+            }
+        }
+    }
+
+    fun tileVisualState(key: String): Pair<Boolean, String> {
+        val label = AllQuickTiles.firstOrNull { it.key == key }?.label ?: key
+        val active = when (key) {
+            "qs_flash" -> torchOn
+            "qs_rot" -> state.autoRotate
+            "qs_dnd" -> state.dndOn
+            "qs_vib" -> state.ringerMode != AudioManager.RINGER_MODE_NORMAL
+            "qs_wifi" -> state.wifiOn
+            "qs_data" -> state.mobileDataOn
+            "qs_bt" -> state.btOn
+            "qs_airplane" -> state.airplaneOn
+            "qs_location" -> state.locationOn
+            "qs_nfc" -> state.nfcOn
+            "qs_hotspot" -> state.hotspotOn
+            "qs_saver" -> state.powerSaverOn
+            "qs_dark" -> state.darkModeOn
+            "qs_freeform" -> vm.flag("launch_freeform")
+            else -> false
+        }
+        val dynamicLabel = if (key == "qs_vib") {
+            when (state.ringerMode) {
+                AudioManager.RINGER_MODE_VIBRATE -> "Đang Rung"
+                AudioManager.RINGER_MODE_SILENT -> "Im lặng"
+                else -> "Chuông"
+            }
+        } else label
+        return active to dynamicLabel
+    }
+
+    Box(
+        modifier
+            .width(342.dp)
+            .heightIn(max = 580.dp)
+            .clip(RoundedCornerShape(22.dp))
+            .background(Color(0xF2292942))
+            .border(1.dp, Color(0x28FFFFFF), RoundedCornerShape(22.dp))
             .pointerInput(Unit) { detectTapGestures { } }
     ) {
         Column(
@@ -154,7 +497,6 @@ fun QuickPanel(
                 .verticalScroll(rememberScrollState())
                 .padding(14.dp)
         ) {
-            // Tay cầm kéo đóng khi mở từ cạnh trên
             if (anchoredTop) {
                 Box(
                     Modifier
@@ -165,7 +507,10 @@ fun QuickPanel(
                                 onDragStart = { swipeCloseAccum = 0f },
                                 onVerticalDrag = { _, dy -> swipeCloseAccum += dy },
                                 onDragEnd = {
-                                    if (swipeCloseAccum < -40f) onClose()
+                                    if (swipeCloseAccum < -40f) {
+                                        onClose()
+                                        onSystemBarsRehide()
+                                    }
                                     swipeCloseAccum = 0f
                                 }
                             )
@@ -176,7 +521,7 @@ fun QuickPanel(
                 }
             }
 
-            // Thanh tiêu đề Quick Panel + nút Chỉnh sửa / Đặt lại / Hoàn tất
+            // Tiêu đề Quick Panel + nút Bút chỉnh sửa
             Row(
                 Modifier.fillMaxWidth().padding(bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -184,8 +529,8 @@ fun QuickPanel(
             ) {
                 Text(
                     text = if (isEditMode) "Chỉnh sửa Quick Panel" else "Bảng điều khiển nhanh",
-                    color = Color.White.copy(alpha = 0.9f),
-                    fontSize = 12.sp,
+                    color = Color.White.copy(alpha = 0.92f),
+                    fontSize = 12.5.sp,
                     fontWeight = FontWeight.SemiBold
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -195,8 +540,8 @@ fun QuickPanel(
                                 .clip(CircleShape)
                                 .background(Color(0x28FFFFFF))
                                 .clickable {
-                                    vm.resetQuickTiles()
-                                    Toast.makeText(ctx, "Đã đặt lại các nút Quick Panel", Toast.LENGTH_SHORT).show()
+                                    vm.resetQuickPanel()
+                                    Toast.makeText(ctx, "Đã đặt lại Quick Panel", Toast.LENGTH_SHORT).show()
                                 }
                                 .padding(horizontal = 10.dp, vertical = 4.dp)
                         ) {
@@ -212,302 +557,251 @@ fun QuickPanel(
                             Text("Hoàn tất", color = Color(0xFF231C4A), fontSize = 10.sp, fontWeight = FontWeight.Bold)
                         }
                     } else {
-                        if (holdProgress.value > 0f) {
-                            Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
-                                Canvas(Modifier.fillMaxSize()) {
-                                    val st = Stroke(2.5.dp.toPx(), cap = StrokeCap.Round)
-                                    drawArc(Color(0x33FFFFFF), 0f, 360f, false, style = st)
-                                    drawArc(Lilac, -90f, 360f * holdProgress.value, false, style = st)
-                                }
-                                Text(
-                                    ceil(5 - (0.45f + holdProgress.value * 4.55f)).toInt().coerceAtLeast(1).toString(),
-                                    color = Color.White,
-                                    fontSize = 9.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                        }
                         Box(
                             Modifier
-                                .size(26.dp)
+                                .size(28.dp)
                                 .clip(CircleShape)
                                 .background(Color(0x1FFFFFFF))
                                 .clickable { isEditMode = true },
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(Icons.Default.Edit, contentDescription = "Chỉnh sửa nút", tint = Color.White, modifier = Modifier.size(14.dp))
+                            Icon(Icons.Default.Edit, contentDescription = "Chỉnh sửa Quick Panel", tint = Color.White, modifier = Modifier.size(15.dp))
                         }
                     }
                 }
             }
 
             if (!isEditMode) {
-                // Hàng Wi-Fi & Bluetooth (xử lý ngay trong panel, không văng ra Samsung Settings)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Pill(
-                        title = "Wi-Fi",
-                        sub = if (wifiOnLocal) "Đang bật" else "Đã tắt",
-                        icon = if (wifiOnLocal) Icons.Default.Wifi else Icons.Default.WifiOff,
-                        on = wifiOnLocal,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        wifiOnLocal = !wifiOnLocal
-                        wifiPanelExpanded = wifiOnLocal
-                    }
-                    Pill(
-                        title = "Bluetooth",
-                        sub = if (btOnLocal) "Đang bật" else "Đã tắt",
-                        icon = Icons.Default.Bluetooth,
-                        on = btOnLocal,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        btOnLocal = !btOnLocal
-                    }
-                }
+                vm.quickSections.forEach { sectionKey ->
+                    val enabled = SectionLabels[sectionKey]?.second?.let { vm.flag(it) } ?: true
+                    if (!enabled) return@forEach
 
-                AnimatedVisibility(visible = wifiPanelExpanded) {
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(top = 6.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(Color(0x22FFFFFF))
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.Wifi, null, tint = Lilac, modifier = Modifier.size(15.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                if (FreeformLauncher.isWifiConnected(ctx)) "Wi-Fi hệ thống: Đã kết nối" else "Wi-Fi nội bộ Launcher: Bật",
-                                color = Color.White,
-                                fontSize = 10.sp
-                            )
-                        }
-                        Text(
-                            "Cài đặt",
-                            color = BlueAccent,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .clickable {
-                                    runCatching {
-                                        val act = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                                            Settings.Panel.ACTION_WIFI
-                                        } else {
-                                            Settings.ACTION_WIFI_SETTINGS
-                                        }
-                                        ctx.startActivity(Intent(act))
-                                    }
+                    when (sectionKey) {
+                        "wifi_bt" -> {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Pill(
+                                        title = "Wi-Fi",
+                                        sub = when {
+                                            state.wifiConnected -> "Đã kết nối"
+                                            state.wifiOn -> "Đang bật"
+                                            else -> "Đã tắt"
+                                        },
+                                        icon = if (state.wifiOn) Icons.Default.Wifi else Icons.Default.WifiOff,
+                                        on = state.wifiOn || state.wifiConnected,
+                                        modifier = Modifier.weight(1f)
+                                    ) { handleTileClick("qs_wifi") }
+
+                                    Pill(
+                                        title = "Bluetooth",
+                                        sub = if (state.btOn) "Đang bật" else "Chạm để mở",
+                                        icon = Icons.Default.Bluetooth,
+                                        on = state.btOn,
+                                        modifier = Modifier.weight(1f)
+                                    ) { handleTileClick("qs_bt") }
                                 }
-                                .padding(horizontal = 6.dp, vertical = 2.dp)
-                        )
-                    }
-                }
 
-                Spacer(Modifier.height(8.dp))
-
-                // Lưới các nút bật/tắt tùy biến từ vm.quickTiles
-                val activeDefs = remember(vm.quickTiles.toList()) {
-                    vm.quickTiles.mapNotNull { key -> AllQuickTiles.firstOrNull { it.key == key } }
-                }
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(Glass)
-                        .padding(vertical = 8.dp, horizontal = 4.dp)
-                ) {
-                    activeDefs.chunked(4).forEach { rowTiles ->
-                        Row(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-                            rowTiles.forEach { def ->
-                                val isActive = when (def.key) {
-                                    "qs_freeform" -> vm.flag("launch_freeform")
-                                    "qs_lock", "qs_settings" -> false
-                                    else -> vm.flag(def.key)
-                                }
-                                Tile(def.label, def.icon, isActive, Modifier.weight(1f)) {
-                                    when (def.key) {
-                                        "qs_lock" -> {
-                                            onClose()
-                                            vm.screen = Screen.LOCK
+                                // Chế độ chuông thật: Âm thanh / Rung / Im lặng
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .clip(CircleShape)
+                                        .background(Glass)
+                                        .padding(4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    listOf(
+                                        Triple(AudioManager.RINGER_MODE_NORMAL, "Âm thanh", Icons.AutoMirrored.Filled.VolumeUp),
+                                        Triple(AudioManager.RINGER_MODE_VIBRATE, "Rung", Icons.Default.Vibration),
+                                        Triple(AudioManager.RINGER_MODE_SILENT, "Im lặng", Icons.AutoMirrored.Filled.VolumeOff)
+                                    ).forEach { (mode, label, icon) ->
+                                        val selected = state.ringerMode == mode
+                                        Row(
+                                            Modifier
+                                                .weight(1f)
+                                                .height(32.dp)
+                                                .clip(CircleShape)
+                                                .background(if (selected) Lilac else Color.Transparent)
+                                                .clickable { applyRingerMode(mode) }
+                                                .padding(horizontal = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.Center
+                                        ) {
+                                            Icon(icon, null, tint = if (selected) Color(0xFF2B2358) else Color.White, modifier = Modifier.size(14.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text(
+                                                label,
+                                                color = if (selected) Color(0xFF2B2358) else Color.White,
+                                                fontSize = 10.sp,
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                                maxLines = 1
+                                            )
                                         }
-                                        "qs_freeform" -> {
-                                            vm.toggle("launch_freeform")
-                                        }
-                                        "qs_settings" -> {
-                                            onClose()
-                                            onOpenSettings()
-                                        }
-                                        else -> vm.toggle(def.key)
                                     }
                                 }
                             }
-                            repeat(4 - rowTiles.size) { Spacer(Modifier.weight(1f)) }
+                            Spacer(Modifier.height(8.dp))
                         }
-                    }
-                }
 
-                if (vm.flag("qs_show_vol")) {
-                    Spacer(Modifier.height(8.dp))
-                    Row(
-                        Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Glass).padding(horizontal = 10.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(Icons.Default.VolumeUp, null, tint = Color.White, modifier = Modifier.size(18.dp))
-                        Slider(
-                            value = vm.int("vol") / 100f,
-                            onValueChange = {
-                                vm.setInt("vol", (it * 100).toInt())
-                                runCatching {
-                                    am.setStreamVolume(
-                                        AudioManager.STREAM_MUSIC,
-                                        (it * am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)).toInt(),
-                                        0
-                                    )
+                        "tiles" -> {
+                            val activeKeys = vm.quickTiles.toList()
+                            Column(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .background(Glass)
+                                    .padding(vertical = 8.dp, horizontal = 4.dp)
+                            ) {
+                                activeKeys.chunked(4).forEach { rowKeys ->
+                                    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                                        rowKeys.forEach { key ->
+                                            val icon = AllQuickTiles.firstOrNull { it.key == key }?.icon ?: Icons.Default.Widgets
+                                            val (isOn, label) = tileVisualState(key)
+                                            Tile(label, icon, isOn, Modifier.weight(1f)) {
+                                                handleTileClick(key)
+                                            }
+                                        }
+                                        repeat(4 - rowKeys.size) { Spacer(Modifier.weight(1f)) }
+                                    }
                                 }
-                            },
-                            colors = SliderDefaults.colors(
-                                thumbColor = Color(0xFFE9EEFF),
-                                activeTrackColor = Color(0xFFF0F0F4),
-                                inactiveTrackColor = Color(0x38FFFFFF)
-                            )
-                        )
-                    }
-                }
-
-                if (vm.flag("qs_show_media") || vm.flag("qs_show_dex")) {
-                    Spacer(Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        if (vm.flag("qs_show_media")) {
-                            Pill("Media output", null, Icons.Default.PlayCircle, false, Modifier.weight(1f)) {
-                                Toast.makeText(
-                                    ctx,
-                                    if (vm.flag("audio")) "Âm thanh đang qua màn hình DeX" else "Âm thanh qua thiết bị",
-                                    Toast.LENGTH_SHORT
-                                ).show()
                             }
+                            Spacer(Modifier.height(8.dp))
                         }
-                        if (vm.flag("qs_show_dex")) {
-                            DragSwitch(vm.dexOn, { vm.switchDex(it); onClose() }, "DeX", Modifier.weight(1f))
-                        }
-                    }
-                }
 
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    "Giữ 5 giây ở đây để chỉnh sửa nút · Vuốt để đóng",
-                    color = Color.White.copy(alpha = 0.45f),
-                    fontSize = 9.sp,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            } else {
-                // ───────── CHẾ ĐỘ CHỈNH SỬA QUICK PANEL (Giữ 5 giây) ─────────
-                val activeDefs = remember(vm.quickTiles.toList()) {
-                    vm.quickTiles.mapNotNull { key -> AllQuickTiles.firstOrNull { it.key == key } }
-                }
-                val availableDefs = remember(vm.quickTiles.toList()) {
-                    AllQuickTiles.filter { def -> !vm.quickTiles.contains(def.key) }
-                }
+                        "sliders" -> {
+                            Column(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .background(Glass)
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                RealSystemSlider(
+                                    icon = Icons.Default.MusicNote,
+                                    label = "Media",
+                                    fraction = state.mediaVol.toFloat() / state.mediaMax,
+                                    pctText = "${(state.mediaVol * 100 / state.mediaMax)}%"
+                                ) { setStreamVol(AudioManager.STREAM_MUSIC, it, state.mediaMax) }
 
-                Text("Nút đang bật (bấm - để gỡ, < > để đổi thứ tự)", color = Lilac, fontSize = 10.sp, fontWeight = FontWeight.Medium)
-                Spacer(Modifier.height(6.dp))
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(Glass)
-                        .padding(8.dp)
-                ) {
-                    activeDefs.chunked(4).forEach { rowTiles ->
-                        Row(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-                            rowTiles.forEach { def ->
-                                val idx = vm.quickTiles.indexOf(def.key)
-                                EditTileCell(
-                                    label = def.label,
-                                    icon = def.icon,
-                                    isAdd = false,
-                                    canLeft = idx > 0,
-                                    canRight = idx in 0 until vm.quickTiles.lastIndex,
-                                    onAction = {
-                                        if (vm.quickTiles.size > 1) vm.removeQuickTile(def.key)
-                                        else Toast.makeText(ctx, "Cần giữ lại ít nhất 1 nút", Toast.LENGTH_SHORT).show()
+                                RealSystemSlider(
+                                    icon = Icons.Default.NotificationsActive,
+                                    label = "Chuông",
+                                    fraction = state.ringVol.toFloat() / state.ringMax,
+                                    pctText = "${(state.ringVol * 100 / state.ringMax)}%"
+                                ) { setStreamVol(AudioManager.STREAM_RING, it, state.ringMax) }
+
+                                RealSystemSlider(
+                                    icon = Icons.Default.Notifications,
+                                    label = "Thông báo",
+                                    fraction = state.notifVol.toFloat() / state.notifMax,
+                                    pctText = "${(state.notifVol * 100 / state.notifMax)}%"
+                                ) { setStreamVol(AudioManager.STREAM_NOTIFICATION, it, state.notifMax) }
+
+                                RealSystemSlider(
+                                    icon = Icons.Default.Alarm,
+                                    label = "Báo thức",
+                                    fraction = state.alarmVol.toFloat() / state.alarmMax,
+                                    pctText = "${(state.alarmVol * 100 / state.alarmMax)}%"
+                                ) { setStreamVol(AudioManager.STREAM_ALARM, it, state.alarmMax) }
+
+                                HorizontalDivider(color = Color(0x1FFFFFFF), modifier = Modifier.padding(vertical = 4.dp))
+
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(Icons.Default.Brightness6, null, tint = Color.White, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Độ sáng (${state.brightness * 100 / 255}%)", color = Color.White, fontSize = 10.5.sp)
+                                    }
+                                    Row(
+                                        Modifier
+                                            .clip(CircleShape)
+                                            .background(if (state.autoBrightness) Lilac else Color(0x28FFFFFF))
+                                            .clickable {
+                                                if (ensureWriteSettings()) {
+                                                    runCatching {
+                                                        val mode = if (state.autoBrightness) {
+                                                            Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL
+                                                        } else {
+                                                            Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC
+                                                        }
+                                                        Settings.System.putInt(ctx.contentResolver, Settings.System.SCREEN_BRIGHTNESS_MODE, mode)
+                                                        refreshState()
+                                                    }.onFailure { Toast.makeText(ctx, "Không đổi được chế độ độ sáng", Toast.LENGTH_SHORT).show() }
+                                                }
+                                            }
+                                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            "Tự động",
+                                            color = if (state.autoBrightness) Color(0xFF2B2358) else Color.White,
+                                            fontSize = 9.5.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                }
+                                Slider(
+                                    value = state.brightness / 255f,
+                                    onValueChange = { frac ->
+                                        if (ensureWriteSettings()) {
+                                            val b = (frac * 255f).toInt().coerceIn(5, 255)
+                                            runCatching {
+                                                Settings.System.putInt(ctx.contentResolver, Settings.System.SCREEN_BRIGHTNESS_MODE, Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL)
+                                                Settings.System.putInt(ctx.contentResolver, Settings.System.SCREEN_BRIGHTNESS, b)
+                                                state = state.copy(brightness = b, autoBrightness = false)
+                                            }
+                                        }
                                     },
-                                    onMoveLeft = { vm.moveQuickTile(def.key, -1) },
-                                    onMoveRight = { vm.moveQuickTile(def.key, +1) },
-                                    modifier = Modifier.weight(1f)
+                                    modifier = Modifier.height(28.dp),
+                                    colors = SliderDefaults.colors(
+                                        thumbColor = Color(0xFFE9EEFF),
+                                        activeTrackColor = Lilac,
+                                        inactiveTrackColor = Color(0x38FFFFFF)
+                                    )
                                 )
                             }
-                            repeat(4 - rowTiles.size) { Spacer(Modifier.weight(1f)) }
+                            Spacer(Modifier.height(8.dp))
                         }
-                    }
-                }
 
-                if (availableDefs.isNotEmpty()) {
-                    Spacer(Modifier.height(10.dp))
-                    Text("Thêm nút có sẵn (bấm + để thêm)", color = BlueAccent, fontSize = 10.sp, fontWeight = FontWeight.Medium)
-                    Spacer(Modifier.height(6.dp))
-                    Column(
-                        Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(Color(0x14FFFFFF))
-                            .padding(8.dp)
-                    ) {
-                        availableDefs.chunked(4).forEach { rowTiles ->
-                            Row(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-                                rowTiles.forEach { def ->
-                                    EditTileCell(
-                                        label = def.label,
-                                        icon = def.icon,
-                                        isAdd = true,
-                                        canLeft = false,
-                                        canRight = false,
-                                        onAction = { vm.addQuickTile(def.key) },
-                                        onMoveLeft = {},
-                                        onMoveRight = {},
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                }
-                                repeat(4 - rowTiles.size) { Spacer(Modifier.weight(1f)) }
+                        "media" -> {
+                            Pill(
+                                title = "Đầu ra phương tiện (Âm thanh hệ thống)",
+                                sub = "Chạm để mở bảng điều chỉnh âm thanh Android",
+                                icon = Icons.Default.PlayCircle,
+                                on = false,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                val act = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) Settings.Panel.ACTION_VOLUME else Settings.ACTION_SOUND_SETTINGS
+                                openSystemActivity(Intent(act), "Không mở được bảng âm thanh")
                             }
+                            Spacer(Modifier.height(8.dp))
                         }
                     }
                 }
-
-                Spacer(Modifier.height(10.dp))
-                Text("Bố cục thành phần Quick Panel", color = Color.White.copy(alpha = 0.85f), fontSize = 10.sp, fontWeight = FontWeight.Medium)
-                Spacer(Modifier.height(6.dp))
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(Glass)
-                        .padding(horizontal = 12.dp, vertical = 4.dp)
-                ) {
-                    EditPanelToggleRow("Thanh chỉnh Âm lượng", vm.flag("qs_show_vol")) { vm.toggle("qs_show_vol") }
-                    HorizontalDivider(color = Color(0x1FFFFFFF))
-                    EditPanelToggleRow("Nút Media output", vm.flag("qs_show_media")) { vm.toggle("qs_show_media") }
-                    HorizontalDivider(color = Color(0x1FFFFFFF))
-                    EditPanelToggleRow("Công tắc Samsung DeX", vm.flag("qs_show_dex")) { vm.toggle("qs_show_dex") }
-                }
+            } else {
+                // ───────── CHẾ ĐỘ CHỈNH SỬA QUICK PANEL (kéo-thả đổi vị trí + ẩn/hiện & xếp khối) ─────────
+                QuickPanelEditBody(vm = vm, ctx = ctx)
             }
 
-            // Tay cầm kéo đóng khi mở ở đáy màn hình DeX
             if (!anchoredTop) {
                 Box(
                     Modifier
                         .fillMaxWidth()
-                        .padding(top = 8.dp)
+                        .padding(top = 6.dp)
                         .pointerInput(Unit) {
                             detectVerticalDragGestures(
                                 onDragStart = { swipeCloseAccum = 0f },
                                 onVerticalDrag = { _, dy -> swipeCloseAccum += dy },
                                 onDragEnd = {
-                                    if (swipeCloseAccum > 40f) onClose()
+                                    if (swipeCloseAccum > 40f) {
+                                        onClose()
+                                        onSystemBarsRehide()
+                                    }
                                     swipeCloseAccum = 0f
                                 }
                             )
@@ -522,14 +816,208 @@ fun QuickPanel(
 }
 
 @Composable
-private fun EditPanelToggleRow(title: String, checked: Boolean, onToggle: () -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().clickable { onToggle() }.padding(vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
+private fun QuickPanelEditBody(vm: DexViewModel, ctx: Context) {
+    val haptic = LocalHapticFeedback.current
+    val activeDefs = remember(vm.quickTiles.toList()) {
+        vm.quickTiles.mapNotNull { key -> AllQuickTiles.firstOrNull { it.key == key } }
+    }
+    val availableDefs = remember(vm.quickTiles.toList()) {
+        AllQuickTiles.filter { def -> !vm.quickTiles.contains(def.key) }
+    }
+
+    // Hỗ trợ kéo-thả (nhấn giữ rồi kéo) đổi vị trí nút trong QuickPanel
+    val cellBounds = remember { mutableStateMapOf<String, Rect>() }
+    var draggingKey by remember { mutableStateOf<String?>(null) }
+    var dragDelta by remember { mutableStateOf(Offset.Zero) }
+
+    Text(
+        "Nút đang bật (giữ & kéo để đổi vị trí, hoặc dùng < > / -)",
+        color = Lilac,
+        fontSize = 10.sp,
+        fontWeight = FontWeight.Medium
+    )
+    Spacer(Modifier.height(6.dp))
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(Glass)
+            .padding(8.dp)
     ) {
-        Text(title, color = Color.White, fontSize = 11.sp)
-        DexToggle(checked = checked, onChange = { onToggle() })
+        activeDefs.chunked(4).forEach { rowTiles ->
+            Row(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                rowTiles.forEach { def ->
+                    val idx = vm.quickTiles.indexOf(def.key)
+                    val isDragging = draggingKey == def.key
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .zIndex(if (isDragging) 10f else 0f)
+                            .onGloballyPositioned { cellBounds[def.key] = it.boundsInWindow() }
+                            .graphicsLayer {
+                                if (isDragging) {
+                                    translationX = dragDelta.x
+                                    translationY = dragDelta.y
+                                    scaleX = 1.15f
+                                    scaleY = 1.15f
+                                }
+                            }
+                            .pointerInput(def.key) {
+                                detectDragGesturesAfterLongPress(
+                                    onDragStart = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        draggingKey = def.key
+                                        dragDelta = Offset.Zero
+                                    },
+                                    onDrag = { change, amount ->
+                                        change.consume()
+                                        dragDelta += amount
+                                        val curBounds = cellBounds[def.key]
+                                        if (curBounds != null) {
+                                            val center = curBounds.center + dragDelta
+                                            val hit = cellBounds.entries.firstOrNull { (k, rect) ->
+                                                k != def.key && rect.contains(center)
+                                            }?.key
+                                            if (hit != null) {
+                                                vm.swapQuickTiles(def.key, hit)
+                                                dragDelta = Offset.Zero
+                                            }
+                                        }
+                                    },
+                                    onDragEnd = {
+                                        draggingKey = null
+                                        dragDelta = Offset.Zero
+                                    },
+                                    onDragCancel = {
+                                        draggingKey = null
+                                        dragDelta = Offset.Zero
+                                    }
+                                )
+                            }
+                    ) {
+                        EditTileCell(
+                            label = def.label,
+                            icon = def.icon,
+                            isAdd = false,
+                            canLeft = idx > 0,
+                            canRight = idx in 0 until vm.quickTiles.lastIndex,
+                            onAction = {
+                                if (vm.quickTiles.size > 1) vm.removeQuickTile(def.key)
+                                else Toast.makeText(ctx, "Cần giữ lại ít nhất 1 nút", Toast.LENGTH_SHORT).show()
+                            },
+                            onMoveLeft = { vm.moveQuickTile(def.key, -1) },
+                            onMoveRight = { vm.moveQuickTile(def.key, +1) },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+                repeat(4 - rowTiles.size) { Spacer(Modifier.weight(1f)) }
+            }
+        }
+    }
+
+    if (availableDefs.isNotEmpty()) {
+        Spacer(Modifier.height(10.dp))
+        Text("Thêm nút có sẵn (bấm + để thêm)", color = BlueAccent, fontSize = 10.sp, fontWeight = FontWeight.Medium)
+        Spacer(Modifier.height(6.dp))
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(18.dp))
+                .background(Color(0x14FFFFFF))
+                .padding(8.dp)
+        ) {
+            availableDefs.chunked(4).forEach { rowTiles ->
+                Row(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                    rowTiles.forEach { def ->
+                        EditTileCell(
+                            label = def.label,
+                            icon = def.icon,
+                            isAdd = true,
+                            canLeft = false,
+                            canRight = false,
+                            onAction = { vm.addQuickTile(def.key) },
+                            onMoveLeft = {},
+                            onMoveRight = {},
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    repeat(4 - rowTiles.size) { Spacer(Modifier.weight(1f)) }
+                }
+            }
+        }
+    }
+
+    Spacer(Modifier.height(10.dp))
+    Text("Thứ tự & Hiển thị các khối trong Quick Panel", color = Color.White.copy(alpha = 0.88f), fontSize = 10.sp, fontWeight = FontWeight.Medium)
+    Spacer(Modifier.height(6.dp))
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(Glass)
+            .padding(horizontal = 10.dp, vertical = 4.dp)
+    ) {
+        vm.quickSections.forEachIndexed { idx, key ->
+            val (label, flagKey) = SectionLabels[key] ?: return@forEachIndexed
+            if (idx > 0) HorizontalDivider(color = Color(0x1FFFFFFF))
+            Row(
+                Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    Icons.Default.KeyboardArrowUp,
+                    contentDescription = "Lên",
+                    tint = if (idx > 0) Lilac else Color.White.copy(alpha = 0.2f),
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clip(CircleShape)
+                        .then(if (idx > 0) Modifier.clickable { vm.moveQuickSection(key, -1) } else Modifier)
+                )
+                Icon(
+                    Icons.Default.KeyboardArrowDown,
+                    contentDescription = "Xuống",
+                    tint = if (idx < vm.quickSections.lastIndex) Lilac else Color.White.copy(alpha = 0.2f),
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clip(CircleShape)
+                        .then(if (idx < vm.quickSections.lastIndex) Modifier.clickable { vm.moveQuickSection(key, +1) } else Modifier)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(label, color = Color.White, fontSize = 11.sp, modifier = Modifier.weight(1f))
+                DexToggle(checked = vm.flag(flagKey), onChange = { vm.toggle(flagKey) })
+            }
+        }
+    }
+}
+
+@Composable
+private fun RealSystemSlider(
+    icon: ImageVector,
+    label: String,
+    fraction: Float,
+    pctText: String,
+    onFractionChange: (Float) -> Unit
+) {
+    Row(
+        Modifier.fillMaxWidth().height(34.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(icon, null, tint = Color.White, modifier = Modifier.size(16.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(label, color = Color.White, fontSize = 10.sp, modifier = Modifier.width(54.dp), maxLines = 1)
+        Slider(
+            value = fraction.coerceIn(0f, 1f),
+            onValueChange = onFractionChange,
+            modifier = Modifier.weight(1f),
+            colors = SliderDefaults.colors(
+                thumbColor = Color(0xFFE9EEFF),
+                activeTrackColor = Lilac,
+                inactiveTrackColor = Color(0x38FFFFFF)
+            )
+        )
+        Spacer(Modifier.width(4.dp))
+        Text(pctText, color = Color.White.copy(alpha = 0.78f), fontSize = 9.5.sp, modifier = Modifier.width(28.dp), textAlign = TextAlign.End)
     }
 }
 

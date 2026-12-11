@@ -17,6 +17,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -72,6 +73,17 @@ import kotlin.math.roundToInt
 
 private data class DragInfo(val id: String, val x: Float, val y: Float)
 
+private data class WidgetResizeDraft(
+    val id: String,
+    val c: Int,
+    val r: Int,
+    val w: Int,
+    val h: Int,
+    val valid: Boolean
+)
+
+private enum class CornerHandle { TOP_LEFT, TOP_RIGHT, BOTTOM_LEFT, BOTTOM_RIGHT }
+
 private sealed class PopoverTarget {
     data class Item(val id: String) : PopoverTarget()
     data class Empty(val posPx: Offset, val cellC: Int, val cellR: Int) : PopoverTarget()
@@ -80,10 +92,9 @@ private sealed class PopoverTarget {
 /**
  * Desktop với LƯỚI VÔ HÌNH 14×7:
  *  - Nhấn giữ App hoặc Widget (~360ms): phóng to +0.5 lần (scale 1.5x) và hiện thao tác nhanh bên cạnh.
- *  - Trong lúc vẫn đang giữ: kéo để di chuyển item; thả ra sau khi di chuyển thì hút vào ô trống gần nhất (hoặc gỡ app khi kéo xuống đáy).
- *  - Nếu giữ rồi thả nhưng không di chuyển: giữ nguyên menu thao tác nhanh để bấm; bấm ra ngoài để ẩn.
- *  - Nhấn giữ ở chỗ trống: hiện thao tác nhanh (Thêm ứng dụng, Thêm widget toàn máy, Đổi hình nền, Cài đặt DeX).
- *  - Hỗ trợ host đầy đủ mọi Widget thật của hệ thống & ứng dụng bên thứ 3 trên điện thoại (AppWidgetHost).
+ *  - Nếu là Widget: hiển thị luôn 4 tay cầm 4 góc cho phép kéo giãn trực tiếp trên lưới 14×7.
+ *  - Hỗ trợ đổi kích thước icon theo Setting (24..128dp) + cỡ riêng từng icon (`item.scale`) + cỡ chữ nhãn.
+ *  - Hỗ trợ đổi icon ứng dụng bằng ảnh từ thiết bị.
  */
 @Composable
 fun DesktopGrid(
@@ -95,6 +106,8 @@ fun DesktopGrid(
     onOpenWallpaper: () -> Unit = {},
     onOpenSettings: () -> Unit = {},
     onRequestAddPhoneWidget: (PhoneWidgetInfo, Int, Int) -> Unit = { _, _, _ -> },
+    onRequestCustomIcon: (AppInfo) -> Unit = {},
+    onSystemBarsRehide: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val ctx = LocalContext.current
@@ -105,16 +118,23 @@ fun DesktopGrid(
     var popoverTarget by remember { mutableStateOf<PopoverTarget?>(null) }
     var pickAppTargetCell by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var pickWidgetTargetCell by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    var resizeDraft by remember { mutableStateOf<WidgetResizeDraft?>(null) }
 
-    BackHandler(popoverTarget != null || pickAppTargetCell != null || pickWidgetTargetCell != null) {
+    fun dismissOverlays() {
         popoverTarget = null
         pickAppTargetCell = null
         pickWidgetTargetCell = null
+        onSystemBarsRehide()
     }
 
-    val iconSizeDp = vm.int("icon_size").coerceIn(30, 64).dp
+    BackHandler(popoverTarget != null || pickAppTargetCell != null || pickWidgetTargetCell != null) {
+        dismissOverlays()
+    }
+
+    val zoomScale = 0.8f + (vm.int("zm").coerceIn(0, 100) / 100f) * 0.4f
+    val iconSizeDp = (vm.int("icon_size").coerceIn(24, 128) * zoomScale).dp
     val showLabels = vm.flag("show_labels")
-    val labelSp = (9f + (vm.int("fs").coerceIn(0, 100) / 100f) * 5f).sp
+    val labelSp = (vm.int("desk_label_sp").coerceIn(8, 20) * zoomScale).sp
 
     BoxWithConstraints(modifier.onGloballyPositioned { origin = it.positionInRoot() }) {
         val maxW = constraints.maxWidth.toFloat()
@@ -123,10 +143,14 @@ fun DesktopGrid(
         val ch = maxH / GridSpec.ROWS.toFloat()
         var drag by remember { mutableStateOf<DragInfo?>(null) }
 
+        val latestCw by rememberUpdatedState(cw)
+        val latestCh by rememberUpdatedState(ch)
+        val latestMaxH by rememberUpdatedState(maxH)
+
         fun cellOf(item: DeskItem, x: Float, y: Float) = freeCell(
             vm.items, item,
-            (x / cw).roundToInt().coerceIn(0, GridSpec.COLS - item.w),
-            (y / ch).roundToInt().coerceIn(0, GridSpec.ROWS - item.h)
+            (x / latestCw).roundToInt().coerceIn(0, GridSpec.COLS - item.w),
+            (y / latestCh).roundToInt().coerceIn(0, GridSpec.ROWS - item.h)
         )
 
         // Nhận icon kéo từ App drawer
@@ -134,26 +158,27 @@ fun DesktopGrid(
             val g = ghost ?: return@LaunchedEffect
             if (!g.released) return@LaunchedEffect
             val local = g.pos - origin
-            if (local.y < maxH && local.y > 0) {
+            if (local.y < latestMaxH && local.y > 0) {
                 val tmp = vm.items.firstOrNull { it.id == g.app.pkg } ?: DeskItem(g.app.pkg, ItemType.APP, 0, 0)
-                cellOf(tmp, local.x - cw / 2, local.y - ch / 2)?.let { vm.addApp(g.app.pkg, it.first, it.second) }
+                cellOf(tmp, local.x - latestCw / 2, local.y - latestCh / 2)?.let { vm.addApp(g.app.pkg, it.first, it.second) }
             }
             onGhostDone()
         }
 
-        // Vùng nền trống: chạm/giữ ở chỗ trống thực sự để mở menu (Thêm ứng dụng, Thêm widget, ...)
+        // Vùng nền trống: chạm/giữ ở chỗ trống thực sự để mở menu
         Box(
             Modifier
                 .fillMaxSize()
-                .pointerInput(cw, ch) {
+                .pointerInput(Unit) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = true)
-                        // Nếu chạm nằm trên một item bất kỳ (kể cả Android AppWidgetHostView), bỏ qua giữ chỗ trống
+                        val curCw = latestCw
+                        val curCh = latestCh
                         val touchedItem = vm.items.any { item ->
-                            val left = item.c * cw
-                            val right = (item.c + item.w) * cw
-                            val top = item.r * ch
-                            val bottom = (item.r + item.h) * ch
+                            val left = item.c * curCw
+                            val right = (item.c + item.w) * curCw
+                            val top = item.r * curCh
+                            val bottom = (item.r + item.h) * curCh
                             down.position.x in left..right && down.position.y in top..bottom
                         }
                         if (touchedItem) return@awaitEachGesture
@@ -171,8 +196,8 @@ fun DesktopGrid(
                         }
                         if (releasedOrMovedEarly == null) {
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            val c = (down.position.x / cw).toInt().coerceIn(0, GridSpec.COLS - 1)
-                            val r = (down.position.y / ch).toInt().coerceIn(0, GridSpec.ROWS - 1)
+                            val c = (down.position.x / curCw).toInt().coerceIn(0, GridSpec.COLS - 1)
+                            val r = (down.position.y / curCh).toInt().coerceIn(0, GridSpec.ROWS - 1)
                             popoverTarget = PopoverTarget.Empty(down.position, c, r)
                         }
                     }
@@ -198,8 +223,23 @@ fun DesktopGrid(
             )
         }
 
+        // Khung xem trước khi kéo 4 góc resize widget
+        resizeDraft?.let { draft ->
+            val previewColor = if (draft.valid) Color(0xFF7BA3F7) else Color(0xFFEF4444)
+            Box(
+                Modifier
+                    .zIndex(28f)
+                    .offset { IntOffset((draft.c * cw).roundToInt(), (draft.r * ch).roundToInt()) }
+                    .size(with(density) { (draft.w * cw).toDp() }, with(density) { (draft.h * ch).toDp() })
+                    .padding(2.dp)
+                    .background(previewColor.copy(alpha = 0.16f), RoundedCornerShape(18.dp))
+                    .border(2.5.dp, previewColor, RoundedCornerShape(18.dp))
+            )
+        }
+
         // Các item (App + Built-in Widget + Real Android AppWidget) trên lưới
         for (item in vm.items.toList()) key(item.id) {
+            val currentItem by rememberUpdatedState(item)
             val isDrag = drag?.id == item.id
             val isHeld = heldItemId == item.id
             val isAndroidWidget = item.id.startsWith("aw:")
@@ -221,17 +261,16 @@ fun DesktopGrid(
                     .offset { baseAnimated }
                     .size(with(density) { (item.w * cw).toDp() }, with(density) { (item.h * ch).toDp() })
                     .zIndex(if (isHeld || isDrag) 20f else 1f)
-                    .pointerInput(item.id, item.c, item.r, cw, ch, maxH) {
+                    .pointerInput(item.id) {
                         awaitEachGesture {
-                            // Dùng PointerEventPass.Initial để widget Android vẫn nhận tap/cuộn bình thường khi < 360ms
                             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                            if (!isAndroidWidget) {
+                            val curItem = currentItem
+                            if (!curItem.id.startsWith("aw:")) {
                                 down.consume()
                             }
 
                             val touchSlop = viewConfiguration.touchSlop
                             var movedEarly = false
-                            // Trả về false nếu nhả sớm (tap), true nếu trượt trước khi giữ xong, null nếu giữ đủ 360ms
                             val preHoldState = withTimeoutOrNull(360L) {
                                 while (true) {
                                     val event = awaitPointerEvent(pass = PointerEventPass.Initial)
@@ -246,24 +285,25 @@ fun DesktopGrid(
 
                             if (preHoldState == false) {
                                 if (popoverTarget != null) {
-                                    popoverTarget = null
-                                } else if (item.type == ItemType.APP) {
-                                    onOpen(item.id)
+                                    dismissOverlays()
+                                } else if (curItem.type == ItemType.APP) {
+                                    onOpen(curItem.id)
                                 }
                                 return@awaitEachGesture
                             }
                             if (preHoldState == true && movedEarly) {
-                                // Chưa giữ mà kéo -> bỏ qua (App/Widget đều phải nhấn giữ trước mới kéo)
                                 return@awaitEachGesture
                             }
 
                             // Đã nhấn giữ thành công -> phóng to +0.5 lần (1.5x) & hiện thao tác nhanh bên cạnh
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            heldItemId = item.id
-                            popoverTarget = PopoverTarget.Item(item.id)
+                            heldItemId = curItem.id
+                            popoverTarget = PopoverTarget.Item(curItem.id)
                             var hasDragged = false
-                            var lastDragX = item.c * cw
-                            var lastDragY = item.r * ch
+                            val startItemC = curItem.c
+                            val startItemR = curItem.r
+                            var lastDragX = startItemC * latestCw
+                            var lastDragY = startItemR * latestCh
 
                             try {
                                 while (true) {
@@ -273,7 +313,6 @@ fun DesktopGrid(
                                         change.consume()
                                         break
                                     }
-                                    // Chặn touch xuống AndroidView khi đang ở trạng thái giữ/kéo
                                     change.consume()
                                     val offsetFromStart = change.position - down.position
                                     if (!hasDragged && offsetFromStart.getDistance() > touchSlop) {
@@ -281,9 +320,9 @@ fun DesktopGrid(
                                         popoverTarget = null
                                     }
                                     if (hasDragged) {
-                                        lastDragX = (item.c * cw) + offsetFromStart.x
-                                        lastDragY = (item.r * ch) + offsetFromStart.y
-                                        drag = DragInfo(item.id, lastDragX, lastDragY)
+                                        lastDragX = (startItemC * latestCw) + offsetFromStart.x
+                                        lastDragY = (startItemR * latestCh) + offsetFromStart.y
+                                        drag = DragInfo(curItem.id, lastDragX, lastDragY)
                                     }
                                 }
                             } finally {
@@ -291,16 +330,15 @@ fun DesktopGrid(
                                 drag = null
                                 if (hasDragged) {
                                     popoverTarget = null
-                                    if (item.type == ItemType.APP && lastDragY + ch / 2f > maxH) {
-                                        vm.removeItem(item.id)
+                                    if (curItem.type == ItemType.APP && lastDragY + latestCh / 2f > latestMaxH) {
+                                        vm.removeItem(curItem.id)
                                     } else {
-                                        cellOf(item, lastDragX, lastDragY)?.let {
-                                            vm.moveItem(item.id, it.first, it.second)
+                                        cellOf(curItem, lastDragX, lastDragY)?.let {
+                                            vm.moveItem(curItem.id, it.first, it.second)
                                         }
                                     }
                                 } else {
-                                    // Giữ rồi thả tại chỗ -> giữ nguyên menu thao tác nhanh để bấm
-                                    popoverTarget = PopoverTarget.Item(item.id)
+                                    popoverTarget = PopoverTarget.Item(curItem.id)
                                 }
                             }
                         }
@@ -332,10 +370,11 @@ fun DesktopGrid(
                         else -> vm.app(item.id)?.let {
                             AppIconCell(
                                 app = it,
-                                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                                iconSize = iconSizeDp,
+                                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                                iconSize = iconSizeDp * item.scale,
                                 showLabel = showLabels,
-                                labelSize = labelSp
+                                labelSize = labelSp,
+                                customIconPath = vm.customIcons[item.id]
                             )
                         }
                     }
@@ -343,15 +382,35 @@ fun DesktopGrid(
             }
         }
 
-        // Scrim chạm ra ngoài để ẩn menu thao tác nhanh
+        // Scrim chạm ra ngoài để ẩn menu thao tác nhanh & tay cầm resize widget
         if (popoverTarget != null && heldItemId == null) {
             Box(
                 Modifier
                     .fillMaxSize()
                     .zIndex(30f)
                     .pointerInput(Unit) {
-                        detectTapGestures { popoverTarget = null }
+                        detectTapGestures { dismissOverlays() }
                     }
+            )
+        }
+
+        // 4 tay cầm kéo giãn tự do trên lưới khi đang chọn Widget
+        val selectedWidget = (popoverTarget as? PopoverTarget.Item)?.let { t ->
+            vm.items.firstOrNull { it.id == t.id && it.type == ItemType.WIDGET }
+        }
+        if (selectedWidget != null && heldItemId == null) {
+            WidgetCornerResizeOverlay(
+                item = selectedWidget,
+                cw = cw,
+                ch = ch,
+                allItems = vm.items,
+                onDraftChanged = { resizeDraft = it },
+                onCommitResize = { c, r, w, h ->
+                    resizeDraft = null
+                    if (!vm.updateWidgetBounds(selectedWidget.id, c, r, w, h)) {
+                        Toast.makeText(ctx, "Ô đã bị chiếm hoặc vượt quá giới hạn lưới", Toast.LENGTH_SHORT).show()
+                    }
+                }
             )
         }
 
@@ -379,14 +438,18 @@ fun DesktopGrid(
                         item = item,
                         vm = vm,
                         activity = ctx as? Activity,
-                        onDismiss = { popoverTarget = null },
+                        onDismiss = { dismissOverlays() },
                         onOpenSettings = onOpenSettings,
                         onOpenWallpaper = onOpenWallpaper,
                         onOpenWithMode = onOpenWithMode,
+                        onRequestCustomIcon = { pkg ->
+                            vm.app(pkg)?.let { onRequestCustomIcon(it) }
+                        },
                         openAppInfo = { pkg ->
                             runCatching {
                                 ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
                                     data = Uri.fromParts("package", pkg, null)
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                                 })
                             }
                         },
@@ -410,22 +473,22 @@ fun DesktopGrid(
                             pickWidgetTargetCell = target.cellC to target.cellR
                         },
                         QuickActionItem("Đổi hình nền (Ảnh / Video)", Icons.Default.Wallpaper, separatorBefore = true) {
-                            popoverTarget = null
+                            dismissOverlays()
                             onOpenWallpaper()
                         },
                         QuickActionItem("Cài đặt Samsung DeX", Icons.Default.Settings) {
-                            popoverTarget = null
+                            dismissOverlays()
                             onOpenSettings()
                         }
                     )
                 }
             }
 
-            if (actions.isNotEmpty()) {
-                val popWpx = with(density) { 232.dp.toPx() }
+            if (actions.isNotEmpty() && resizeDraft == null) {
+                val popWpx = with(density) { 236.dp.toPx() }
                 val marginPx = with(density) { 10.dp.toPx() }
                 val gapPx = with(density) { 14.dp.toPx() }
-                val estPopHpx = with(density) { (actions.size * 44f + 12f).dp.toPx() }
+                val estPopHpx = with(density) { (actions.size * 44f + 14f).dp.toPx() }
 
                 val preferRight = anchorRectRight + gapPx + popWpx <= maxW - marginPx
                 val popX = if (preferRight) {
@@ -439,7 +502,7 @@ fun DesktopGrid(
                 QuickActionPopover(
                     actions = actions,
                     modifier = Modifier
-                        .zIndex(31f)
+                        .zIndex(34f)
                         .offset { IntOffset(popX.roundToInt(), popY.roundToInt()) }
                 )
             }
@@ -449,7 +512,7 @@ fun DesktopGrid(
         pickAppTargetCell?.let { (targetC, targetR) ->
             AppPickerOverlay(
                 vm = vm,
-                onDismiss = { pickAppTargetCell = null },
+                onDismiss = { dismissOverlays() },
                 onPickApp = { app ->
                     val probe = vm.items.firstOrNull { it.id == app.pkg }
                         ?: DeskItem(app.pkg, ItemType.APP, 0, 0)
@@ -459,7 +522,7 @@ fun DesktopGrid(
                     } else {
                         Toast.makeText(ctx, "Desktop đã hết ô trống", Toast.LENGTH_SHORT).show()
                     }
-                    pickAppTargetCell = null
+                    dismissOverlays()
                 }
             )
         }
@@ -467,7 +530,7 @@ fun DesktopGrid(
         // Bộ chọn TOÀN BỘ Widget trên điện thoại (bao gồm widget tích hợp & tất cả app khác)
         pickWidgetTargetCell?.let { (targetC, targetR) ->
             WidgetPickerOverlay(
-                onDismiss = { pickWidgetTargetCell = null },
+                onDismiss = { dismissOverlays() },
                 onPickBuiltIn = { widgetId, w, h ->
                     val probe = DeskItem(widgetId, ItemType.WIDGET, 0, 0, w, h)
                     val cell = freeCell(vm.items, probe, targetC.coerceIn(0, GridSpec.COLS - w), targetR.coerceIn(0, GridSpec.ROWS - h))
@@ -476,12 +539,133 @@ fun DesktopGrid(
                     } else {
                         Toast.makeText(ctx, "Không đủ ô trống cho widget ($w×$h)", Toast.LENGTH_SHORT).show()
                     }
-                    pickWidgetTargetCell = null
+                    dismissOverlays()
                 },
                 onPickPhoneWidget = { pw ->
-                    pickWidgetTargetCell = null
+                    dismissOverlays()
                     onRequestAddPhoneWidget(pw, targetC, targetR)
                 }
+            )
+        }
+    }
+}
+
+/* ───────── 4 TAY CẦM KÉO GIÃN WIDGET TỰ DO TRÊN LƯỚI 14×7 ───────── */
+@Composable
+private fun WidgetCornerResizeOverlay(
+    item: DeskItem,
+    cw: Float,
+    ch: Float,
+    allItems: List<DeskItem>,
+    onDraftChanged: (WidgetResizeDraft?) -> Unit,
+    onCommitResize: (c: Int, r: Int, w: Int, h: Int) -> Unit
+) {
+    val density = LocalDensity.current
+    val latestItem by rememberUpdatedState(item)
+    val latestCw by rememberUpdatedState(cw)
+    val latestCh by rememberUpdatedState(ch)
+
+    val leftPx = item.c * cw
+    val topPx = item.r * ch
+    val rightPx = (item.c + item.w) * cw
+    val bottomPx = (item.r + item.h) * ch
+
+    // Khung viền báo đang có thể kéo 4 góc
+    Box(
+        Modifier
+            .zIndex(31f)
+            .offset { IntOffset(leftPx.roundToInt(), topPx.roundToInt()) }
+            .size(with(density) { (item.w * cw).toDp() }, with(density) { (item.h * ch).toDp() })
+            .padding(2.dp)
+            .border(2.dp, Color(0xCC7BA3F7), RoundedCornerShape(18.dp))
+    )
+
+    val handleSizeDp = 28.dp
+    val handleHalfPx = with(density) { (handleSizeDp / 2).toPx() }
+
+    listOf(
+        CornerHandle.TOP_LEFT to Offset(leftPx, topPx),
+        CornerHandle.TOP_RIGHT to Offset(rightPx, topPx),
+        CornerHandle.BOTTOM_LEFT to Offset(leftPx, bottomPx),
+        CornerHandle.BOTTOM_RIGHT to Offset(rightPx, bottomPx)
+    ).forEach { (corner, anchorPx) ->
+        var dragSum by remember(item.id, corner) { mutableStateOf(Offset.Zero) }
+        var currentDraft by remember(item.id, corner) { mutableStateOf<WidgetResizeDraft?>(null) }
+
+        Box(
+            Modifier
+                .zIndex(33f)
+                .offset { IntOffset((anchorPx.x - handleHalfPx).roundToInt(), (anchorPx.y - handleHalfPx).roundToInt()) }
+                .size(handleSizeDp)
+                .pointerInput(item.id, corner) {
+                    detectDragGestures(
+                        onDragStart = {
+                            dragSum = Offset.Zero
+                        },
+                        onDrag = { change, dragAmount ->
+                            change.consume()
+                            dragSum += dragAmount
+                            val cur = latestItem
+                            val stepC = (dragSum.x / latestCw).roundToInt()
+                            val stepR = (dragSum.y / latestCh).roundToInt()
+
+                            val curRight = cur.c + cur.w
+                            val curBottom = cur.r + cur.h
+
+                            var newC = cur.c
+                            var newR = cur.r
+                            var newRight = curRight
+                            var newBottom = curBottom
+
+                            when (corner) {
+                                CornerHandle.TOP_LEFT -> {
+                                    newC = (cur.c + stepC).coerceIn(0, curRight - 1)
+                                    newR = (cur.r + stepR).coerceIn(0, curBottom - 1)
+                                }
+                                CornerHandle.TOP_RIGHT -> {
+                                    newRight = (curRight + stepC).coerceIn(cur.c + 1, GridSpec.COLS)
+                                    newR = (cur.r + stepR).coerceIn(0, curBottom - 1)
+                                }
+                                CornerHandle.BOTTOM_LEFT -> {
+                                    newC = (cur.c + stepC).coerceIn(0, curRight - 1)
+                                    newBottom = (curBottom + stepR).coerceIn(cur.r + 1, GridSpec.ROWS)
+                                }
+                                CornerHandle.BOTTOM_RIGHT -> {
+                                    newRight = (curRight + stepC).coerceIn(cur.c + 1, GridSpec.COLS)
+                                    newBottom = (curBottom + stepR).coerceIn(cur.r + 1, GridSpec.ROWS)
+                                }
+                            }
+                            val newW = (newRight - newC).coerceAtLeast(1)
+                            val newH = (newBottom - newR).coerceAtLeast(1)
+                            val valid = isRegionFree(allItems, cur.id, newC, newR, newW, newH)
+                            val draft = WidgetResizeDraft(cur.id, newC, newR, newW, newH, valid)
+                            currentDraft = draft
+                            onDraftChanged(draft)
+                        },
+                        onDragEnd = {
+                            val d = currentDraft
+                            currentDraft = null
+                            dragSum = Offset.Zero
+                            onDraftChanged(null)
+                            if (d != null) {
+                                onCommitResize(d.c, d.r, d.w, d.h)
+                            }
+                        },
+                        onDragCancel = {
+                            currentDraft = null
+                            dragSum = Offset.Zero
+                            onDraftChanged(null)
+                        }
+                    )
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            Box(
+                Modifier
+                    .size(16.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xFF7BA3F7))
+                    .border(2.dp, Color.White, CircleShape)
             )
         }
     }
@@ -496,7 +680,6 @@ private fun AndroidAppWidgetTile(
     cellHpx: Float,
     blockTouch: Boolean
 ) {
-    val ctx = LocalContext.current
     val density = LocalDensity.current
     val appWidgetId = remember(item.id) { item.id.removePrefix("aw:").toIntOrNull() }
     val info = remember(appWidgetId) {
@@ -504,7 +687,6 @@ private fun AndroidAppWidgetTile(
     }
 
     if (appWidgetId == null || info == null) {
-        // Nếu app chứa widget đã bị gỡ, tự dọn sạch ô khỏi desktop
         LaunchedEffect(item.id) { vm.removeItem(item.id) }
         return
     }
@@ -621,7 +803,6 @@ private fun WidgetPickerOverlay(
 
                 Spacer(Modifier.height(10.dp))
 
-                // Thanh tìm kiếm widget
                 Row(
                     Modifier
                         .fillMaxWidth()
@@ -710,7 +891,7 @@ private fun WidgetPickerOverlay(
                                         ) {
                                             WeatherWidget(Modifier.size(176.dp, 86.dp))
                                             Spacer(Modifier.height(6.dp))
-                                            Text("Thời tiết & Giờ (4×2)", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                                            Text("Thời tiết mẫu & Giờ (4×2)", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
                                         }
                                     }
                                 }
@@ -893,7 +1074,7 @@ private fun AppPickerOverlay(
                     )
                 }
                 Spacer(Modifier.height(12.dp))
-                val availApps = remember(vm.apps, vm.hiddenApps.toList()) {
+                val availApps = remember(vm.apps.toList(), vm.hiddenApps.toList()) {
                     vm.apps.filter { !vm.isHidden(it.pkg) }
                 }
                 LazyVerticalGrid(
@@ -909,7 +1090,7 @@ private fun AppPickerOverlay(
                                 .padding(6.dp),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
-                            AppTile(app, 38.dp)
+                            AppTile(app, 38.dp, customIconPath = vm.customIcons[app.pkg])
                             Spacer(Modifier.height(4.dp))
                             Text(
                                 app.label,
@@ -934,6 +1115,7 @@ private fun buildItemQuickActions(
     onOpenSettings: () -> Unit,
     onOpenWallpaper: () -> Unit,
     onOpenWithMode: (String, LaunchMode) -> Unit,
+    onRequestCustomIcon: (String) -> Unit,
     openAppInfo: (String) -> Unit,
     showToast: (String) -> Unit
 ): List<QuickActionItem> {
@@ -1006,7 +1188,8 @@ private fun buildItemQuickActions(
     }
 
     val isPinnedTb = vm.isPinnedTaskbar(item.id)
-    return listOf(
+    val hasCustomIcon = vm.customIcons.containsKey(item.id)
+    val list = mutableListOf(
         QuickActionItem("Mở Cửa sổ nổi", Icons.Default.OpenInNew) {
             onDismiss()
             onOpenWithMode(item.id, LaunchMode.FREEFORM)
@@ -1027,18 +1210,41 @@ private fun buildItemQuickActions(
             onDismiss()
             if (isPinnedTb) vm.unpinFromTaskbar(item.id) else vm.pinToTaskbar(item.id)
         },
-        QuickActionItem("Thông tin ứng dụng", Icons.Default.Info) {
-            onDismiss()
-            openAppInfo(item.id)
+        QuickActionItem("Phóng to icon (+20%)", Icons.Default.ZoomIn) {
+            vm.setItemScale(item.id, item.scale + 0.2f)
         },
-        QuickActionItem("Gỡ khỏi Màn hình", Icons.Default.DeleteOutline, isDestructive = true, separatorBefore = true) {
-            onDismiss()
-            vm.removeItem(item.id)
+        QuickActionItem("Thu nhỏ icon (-20%)", Icons.Default.ZoomOut) {
+            vm.setItemScale(item.id, item.scale - 0.2f)
         }
     )
+    if (kotlin.math.abs(item.scale - 1f) > 0.05f) {
+        list += QuickActionItem("Đặt cỡ icon mặc định (100%)", Icons.Default.RestartAlt) {
+            vm.setItemScale(item.id, 1f)
+        }
+    }
+    list += QuickActionItem("Đổi icon bằng ảnh…", Icons.Default.Image, separatorBefore = true) {
+        onDismiss()
+        onRequestCustomIcon(item.id)
+    }
+    if (hasCustomIcon) {
+        list += QuickActionItem("Khôi phục icon gốc", Icons.Default.Restore) {
+            onDismiss()
+            vm.clearCustomIcon(item.id)
+            showToast("Đã khôi phục icon gốc")
+        }
+    }
+    list += QuickActionItem("Thông tin ứng dụng", Icons.Default.Info, separatorBefore = true) {
+        onDismiss()
+        openAppInfo(item.id)
+    }
+    list += QuickActionItem("Gỡ khỏi Màn hình", Icons.Default.DeleteOutline, isDestructive = true, separatorBefore = true) {
+        onDismiss()
+        vm.removeItem(item.id)
+    }
+    return list
 }
 
-/* ───────── WIDGET TÍCH HỢP: responsive, không bị cắt chữ hay chồng đè như ảnh 8219 ───────── */
+/* ───────── WIDGET TÍCH HỢP ───────── */
 @Composable
 fun CalendarWidget(modifier: Modifier = Modifier) {
     val now = LocalDate.now()
@@ -1100,10 +1306,10 @@ fun WeatherWidget(modifier: Modifier = Modifier) {
             .padding(horizontal = 14.dp, vertical = 10.dp)
     ) {
         val h = maxHeight.value.coerceAtLeast(64f)
-        val tempSp = (h * 0.23f).coerceIn(17f, 28f).sp
-        val subSp = (h * 0.095f).coerceIn(9f, 11.5f).sp
-        val timeSp = (h * 0.25f).coerceIn(18f, 34f).sp
-        val iconDp = (h * 0.26f).coerceIn(20f, 34f).dp
+        val tempSp = (h * 0.22f).coerceIn(16f, 26f).sp
+        val subSp = (h * 0.092f).coerceIn(8.5f, 11f).sp
+        val timeSp = (h * 0.24f).coerceIn(18f, 32f).sp
+        val iconDp = (h * 0.24f).coerceIn(18f, 32f).dp
 
         Row(
             modifier = Modifier.fillMaxSize(),
@@ -1122,17 +1328,19 @@ fun WeatherWidget(modifier: Modifier = Modifier) {
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1
                     )
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.LocationOn, null, tint = Color.White, modifier = Modifier.size(11.dp))
-                        Spacer(Modifier.width(2.dp))
-                        Text("Ved Vihar", color = Color.White, fontSize = subSp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
+                    Text(
+                        "Mẫu giao diện (chưa nối API)",
+                        color = Color.White.copy(alpha = 0.85f),
+                        fontSize = subSp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
                 Text(
-                    "Thunderstorms likely to continue",
-                    color = Color.White.copy(alpha = 0.92f),
+                    "Thêm widget thời tiết thật qua kho Widget",
+                    color = Color.White.copy(alpha = 0.88f),
                     fontSize = subSp,
-                    lineHeight = subSp * 1.2f,
+                    lineHeight = subSp * 1.15f,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )

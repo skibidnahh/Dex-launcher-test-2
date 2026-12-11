@@ -3,7 +3,9 @@ package com.example.dexlauncher
 import android.app.Activity
 import android.appwidget.AppWidgetManager
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -11,9 +13,10 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.activity.viewModels
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
@@ -26,35 +29,114 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.example.dexlauncher.ui.*
-import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
-    private val vm: DexViewModel by viewModels()
+    companion object {
+        const val EXTRA_OPEN_SETTINGS = "extra_open_settings"
+    }
+
+    private lateinit var vm: DexViewModel
+    private var openSettingsSignal by mutableIntStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        vm = DexApp.vm(this)
+
         enableEdgeToEdge()
-        // Toàn màn hình (ẩn thanh trạng thái/điều hướng, vuốt mép để hiện)
-        WindowInsetsControllerCompat(window, window.decorView).apply {
-            hide(WindowInsetsCompat.Type.systemBars())
-            systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
         }
-        setContent { MaterialTheme(colorScheme = darkColorScheme()) { DexRoot(vm) } }
+
+        handleLaunchIntent(intent)
+
+        setContent {
+            MaterialTheme(colorScheme = darkColorScheme()) {
+                DexRoot(
+                    vm = vm,
+                    openSettingsSignal = openSettingsSignal,
+                    onSystemBarsRehide = ::hideSystemBars
+                )
+            }
+        }
+
+        hideSystemBars()
+        window.decorView.post { hideSystemBars() }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleLaunchIntent(intent)
+    }
+
+    private fun handleLaunchIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra(EXTRA_OPEN_SETTINGS, false) == true) {
+            intent.removeExtra(EXTRA_OPEN_SETTINGS)
+            vm.pendingLockOnResume = false
+            vm.screen = Screen.DESKTOP
+            openSettingsSignal++
+            vm.overlayEventSignal++
+        }
+    }
+
+    private fun hideSystemBars() {
+        runCatching {
+            WindowCompat.setDecorFitsSystemWindows(window, false)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                window.attributes = window.attributes.apply {
+                    layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                }
+            }
+            WindowInsetsControllerCompat(window, window.decorView).apply {
+                hide(WindowInsetsCompat.Type.systemBars())
+                systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            }
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) hideSystemBars()
     }
 
     override fun onStart() {
         super.onStart()
         runCatching { vm.appWidgetHost.startListening() }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        vm.isLauncherForeground = true
+        vm.isScreenActive = true
+        if (vm.pendingLockOnResume) {
+            vm.pendingLockOnResume = false
+            vm.screen = Screen.LOCK
+        }
+        vm.overlayEventSignal++
+        hideSystemBars()
+        window.decorView.post { hideSystemBars() }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        vm.isLauncherForeground = false
+        vm.flushSave()
+        vm.overlayEventSignal++
     }
 
     override fun onStop() {
@@ -65,6 +147,7 @@ class MainActivity : ComponentActivity() {
     @Deprecated("Required by AppWidgetHost.startAppWidgetConfigureActivityForResult")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        hideSystemBars()
         if (requestCode == WidgetHostHelper.REQUEST_CONFIGURE_WIDGET) {
             val pending = vm.pendingWidgetPlacement ?: return
             vm.pendingWidgetPlacement = null
@@ -88,18 +171,30 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun DexRoot(vm: DexViewModel) {
+fun DexRoot(
+    vm: DexViewModel,
+    openSettingsSignal: Int = 0,
+    onSystemBarsRehide: () -> Unit = {}
+) {
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         when (vm.screen) {
             Screen.LOCK -> LockScreen(vm)
-            Screen.EDIT -> LockEdit(vm)
-            Screen.DESKTOP -> DesktopScreen(vm)
+            Screen.EDIT -> LockEdit(vm, onSystemBarsRehide = onSystemBarsRehide)
+            Screen.DESKTOP -> DesktopScreen(
+                vm = vm,
+                openSettingsSignal = openSettingsSignal,
+                onSystemBarsRehide = onSystemBarsRehide
+            )
         }
     }
 }
 
 @Composable
-fun DesktopScreen(vm: DexViewModel) {
+fun DesktopScreen(
+    vm: DexViewModel,
+    openSettingsSignal: Int = 0,
+    onSystemBarsRehide: () -> Unit = {}
+) {
     val ctx = LocalContext.current
     val density = LocalDensity.current
     var drawer by remember { mutableStateOf(false) }
@@ -110,6 +205,66 @@ fun DesktopScreen(vm: DexViewModel) {
     var ghost by remember { mutableStateOf<Ghost?>(null) }
     var cascadeCount by remember { mutableIntStateOf(0) }
     var taskbarRevealed by remember { mutableStateOf(false) }
+    var lastInteractionMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var pendingCustomIconPkg by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(openSettingsSignal) {
+        if (openSettingsSignal > 0) {
+            drawer = false
+            qp = false
+            settingsPage = "main"
+            settings = true
+            onSystemBarsRehide()
+        }
+    }
+
+    val customIconPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        onSystemBarsRehide()
+        val pkg = pendingCustomIconPkg
+        pendingCustomIconPkg = null
+        if (uri != null && !pkg.isNullOrBlank()) {
+            val ok = vm.setCustomIconFromUri(pkg, uri)
+            Toast.makeText(
+                ctx,
+                if (ok) "Đã đổi biểu tượng ứng dụng" else "Không đọc được ảnh đã chọn",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+
+    fun requestCustomIcon(app: AppInfo) {
+        if (app.pkg == InstalledApps.SETTINGS_ID) return
+        pendingCustomIconPkg = app.pkg
+        runCatching {
+            customIconPicker.launch(arrayOf("image/*"))
+        }.onFailure {
+            pendingCustomIconPkg = null
+            Toast.makeText(ctx, "Không mở được trình chọn ảnh", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    // Hẹn giờ tự khoá màn hình khi không thao tác theo cài đặt `to`
+    LaunchedEffect(vm.str("to"), vm.screen, vm.isLauncherForeground) {
+        val timeoutMs = when (vm.str("to")) {
+            "1 minute" -> 60_000L
+            "5 minutes" -> 300_000L
+            "10 minutes" -> 600_000L
+            "30 minutes" -> 1_800_000L
+            else -> 0L
+        }
+        if (timeoutMs <= 0L) return@LaunchedEffect
+        lastInteractionMs = System.currentTimeMillis()
+        while (vm.screen == Screen.DESKTOP && vm.isLauncherForeground) {
+            delay(5_000L)
+            if (System.currentTimeMillis() - lastInteractionMs >= timeoutMs) {
+                drawer = false
+                qp = false
+                settings = false
+                vm.screen = Screen.LOCK
+                break
+            }
+        }
+    }
 
     fun finalizeBoundWidget(pending: PendingWidgetPlacement) {
         if (WidgetHostHelper.needsConfigureActivity(pending.info) && ctx is Activity) {
@@ -144,6 +299,7 @@ fun DesktopScreen(vm: DexViewModel) {
     val bindWidgetLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
+        onSystemBarsRehide()
         val pending = vm.pendingWidgetPlacement ?: return@rememberLauncherForActivityResult
         vm.pendingWidgetPlacement = null
         if (result.resultCode == Activity.RESULT_OK) {
@@ -193,6 +349,7 @@ fun DesktopScreen(vm: DexViewModel) {
         drawer = false
         qp = false
         if (autoHideTaskbar) taskbarRevealed = false
+        onSystemBarsRehide()
     }
 
     fun openSettingsWindow(page: String = "main") {
@@ -221,15 +378,31 @@ fun DesktopScreen(vm: DexViewModel) {
     fun open(id: String) = openWithMode(id, null)
 
     BackHandler(drawer || qp || settings) {
-        if (settings) settings = false else closeAll()
+        if (settings) {
+            settings = false
+            onSystemBarsRehide()
+        } else {
+            closeAll()
+        }
     }
     LaunchedEffect(ghost?.released) { if (ghost?.released == true) drawer = false }
 
-    Box(Modifier.fillMaxSize().pointerInput(autoHideTaskbar) { detectTapGestures { closeAll() } }) {
+    Box(
+        Modifier
+            .fillMaxSize()
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    lastInteractionMs = System.currentTimeMillis()
+                }
+            }
+            .pointerInput(autoHideTaskbar) { detectTapGestures { closeAll() } }
+    ) {
         DesktopWallpaper(
             wallpaperPath = vm.str("desk_wp_uri"),
             wallpaperType = vm.str("desk_wp_type"),
-            preset = vm.int("wallpaper_preset")
+            preset = vm.int("wallpaper_preset"),
+            isActive = vm.isScreenActive && vm.isLauncherForeground
         )
         val showBar = vm.dexOn && (!autoHideTaskbar || taskbarRevealed || drawer || qp)
         val bottomBar = if (showBar) 42.dp else 0.dp
@@ -243,10 +416,12 @@ fun DesktopScreen(vm: DexViewModel) {
             onOpenWallpaper = { openSettingsWindow("wallpaper") },
             onOpenSettings = { openSettingsWindow("main") },
             onRequestAddPhoneWidget = ::requestAddPhoneWidget,
-            modifier = Modifier.fillMaxSize().padding(start = 12.dp, end = 12.dp, top = 28.dp, bottom = bottomBar + 8.dp)
+            onRequestCustomIcon = ::requestCustomIcon,
+            onSystemBarsRehide = onSystemBarsRehide,
+            modifier = Modifier.fillMaxSize().padding(start = 12.dp, end = 12.dp, top = 16.dp, bottom = bottomBar + 8.dp)
         )
 
-        // Vùng vuốt xuống từ cạnh trên để mở Quick Panel (hoạt động cả trong DeX và Tablet)
+        // Vùng vuốt xuống từ cạnh trên để mở Quick Panel (hoạt động cả khi ẩn status bar ở DeX & Tablet)
         val pullTriggerPx = with(density) { 18.dp.toPx() }
         var pullDownY by remember { mutableFloatStateOf(0f) }
         var triggeredInGesture by remember { mutableStateOf(false) }
@@ -287,20 +462,23 @@ fun DesktopScreen(vm: DexViewModel) {
             if (showBar) {
                 Taskbar(
                     vm = vm,
-                    onDrawer = { drawer = !drawer; qp = false },
+                    onDrawer = { drawer = !drawer; qp = false; onSystemBarsRehide() },
                     onTray = {
                         qpFromTop = false
                         qp = !qp
                         drawer = false
+                        onSystemBarsRehide()
                     },
                     onBack = { closeAll(); settings = false },
                     onHome = { closeAll(); settings = false },
+                    onRecents = { DexAccessibilityService.performRecents(ctx) },
                     onOpen = ::open,
                     onOpenWithMode = { pkg, mode -> openWithMode(pkg, mode) },
+                    onRequestCustomIcon = ::requestCustomIcon,
+                    onSystemBarsRehide = onSystemBarsRehide,
                     modifier = Modifier.align(Alignment.BottomCenter)
                 )
             } else {
-                // Nút nhỏ ở đáy màn hình khi bật Auto-hide taskbar
                 Box(
                     Modifier
                         .align(Alignment.BottomCenter)
@@ -313,42 +491,6 @@ fun DesktopScreen(vm: DexViewModel) {
                     Text("Thanh tác vụ", color = Color.White.copy(alpha = 0.85f), fontSize = 10.sp)
                 }
             }
-        } else {
-            TabletStatusBar(
-                onClick = {
-                    qpFromTop = true
-                    qp = !qp
-                    drawer = false
-                },
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .zIndex(26f)
-                    .pointerInput(Unit) {
-                        detectVerticalDragGestures(
-                            onDragStart = {
-                                pullDownY = 0f
-                                triggeredInGesture = false
-                            },
-                            onVerticalDrag = { _, dy ->
-                                pullDownY += dy
-                                if (!triggeredInGesture && pullDownY > pullTriggerPx) {
-                                    triggeredInGesture = true
-                                    qpFromTop = true
-                                    qp = true
-                                    drawer = false
-                                }
-                            },
-                            onDragEnd = {
-                                pullDownY = 0f
-                                triggeredInGesture = false
-                            },
-                            onDragCancel = {
-                                pullDownY = 0f
-                                triggeredInGesture = false
-                            }
-                        )
-                    }
-            )
         }
 
         if (drawer) {
@@ -358,7 +500,9 @@ fun DesktopScreen(vm: DexViewModel) {
                 onOpen = ::open,
                 onGhost = { ghost = it },
                 onOpenWithMode = { pkg, mode -> openWithMode(pkg, mode) },
-                onCloseDrawer = { drawer = false },
+                onCloseDrawer = { drawer = false; onSystemBarsRehide() },
+                onRequestCustomIcon = ::requestCustomIcon,
+                onSystemBarsRehide = onSystemBarsRehide,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(bottom = bottomBar + 13.dp)
@@ -371,9 +515,10 @@ fun DesktopScreen(vm: DexViewModel) {
             val anchoredTop = qpFromTop || !vm.dexOn
             QuickPanel(
                 vm = vm,
-                onClose = { qp = false },
+                onClose = { qp = false; onSystemBarsRehide() },
                 onOpenSettings = { openSettingsWindow("main") },
                 anchoredTop = anchoredTop,
+                onSystemBarsRehide = onSystemBarsRehide,
                 modifier = Modifier
                     .align(if (anchoredTop) Alignment.TopEnd else Alignment.BottomEnd)
                     .zIndex(32f)
@@ -384,8 +529,10 @@ fun DesktopScreen(vm: DexViewModel) {
         if (settings) {
             SettingsWindow(
                 vm = vm,
-                onClose = { settings = false },
+                onClose = { settings = false; onSystemBarsRehide() },
                 initialPage = settingsPage,
+                onRequestCustomIcon = ::requestCustomIcon,
+                onSystemBarsRehide = onSystemBarsRehide,
                 modifier = Modifier
                     .align(Alignment.Center)
                     .zIndex(34f)
@@ -400,14 +547,18 @@ fun DesktopScreen(vm: DexViewModel) {
                 Modifier
                     .zIndex(100f)
                     .offset {
-                        IntOffset(
-                            (g.pos.x - 43.dp.toPx()).roundToInt(),
-                            (g.pos.y - 40.dp.toPx()).roundToInt()
+                        androidx.compose.ui.unit.IntOffset(
+                            (g.pos.x - 43.dp.toPx()).toInt(),
+                            (g.pos.y - 40.dp.toPx()).toInt()
                         )
                     }
                     .width(86.dp)
             ) {
-                AppIconCell(g.app, Modifier.fillMaxWidth())
+                AppIconCell(
+                    app = g.app,
+                    modifier = Modifier.fillMaxWidth(),
+                    customIconPath = vm.customIcons[g.app.pkg]
+                )
             }
         }
     }

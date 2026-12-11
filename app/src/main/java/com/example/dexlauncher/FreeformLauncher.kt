@@ -12,7 +12,6 @@ import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.BatteryManager
-import android.os.Build
 import android.view.Display
 import android.widget.Toast
 
@@ -41,22 +40,24 @@ object FreeformLauncher {
 
     fun getDisplays(context: Context): List<DisplayItem> {
         val dm = context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager ?: return emptyList()
-        return dm.displays.map { display ->
-            val mode = display.mode
-            val isExternal = display.displayId != Display.DEFAULT_DISPLAY
-            val label = if (isExternal) {
-                display.name.ifBlank { "Màn hình ngoài #${display.displayId}" }
-            } else {
-                "Màn hình chính"
+        return runCatching {
+            dm.displays.map { display ->
+                val mode = display.mode
+                val isExternal = display.displayId != Display.DEFAULT_DISPLAY
+                val label = if (isExternal) {
+                    display.name.ifBlank { "Màn hình ngoài #${display.displayId}" }
+                } else {
+                    "Màn hình chính"
+                }
+                DisplayItem(
+                    displayId = display.displayId,
+                    name = label,
+                    width = mode.physicalWidth,
+                    height = mode.physicalHeight,
+                    isExternal = isExternal
+                )
             }
-            DisplayItem(
-                displayId = display.displayId,
-                name = label,
-                width = mode.physicalWidth,
-                height = mode.physicalHeight,
-                isExternal = isExternal
-            )
-        }
+        }.getOrDefault(emptyList())
     }
 
     fun computeLaunchBounds(
@@ -70,7 +71,7 @@ object FreeformLauncher {
         val metrics = context.resources.displayMetrics
         val screenW = targetDisplay?.mode?.physicalWidth?.takeIf { it > 0 } ?: metrics.widthPixels
         val screenH = targetDisplay?.mode?.physicalHeight?.takeIf { it > 0 } ?: metrics.heightPixels
-        val taskbarPx = (48f * metrics.density).toInt()
+        val taskbarPx = (42f * metrics.density).toInt()
         val usableH = (screenH - taskbarPx).coerceAtLeast(300)
 
         return when (mode) {
@@ -109,6 +110,7 @@ object FreeformLauncher {
 
         val bounds = computeLaunchBounds(context, mode, targetDisplayId, cascadeIndex)
         val options = ActivityOptions.makeBasic()
+        var windowModeReflectionFailed = false
 
         try {
             if (mode != LaunchMode.FULLSCREEN) {
@@ -125,24 +127,42 @@ object FreeformLauncher {
             )
             setModeMethod.invoke(options, windowMode)
         } catch (_: Exception) {
+            if (mode != LaunchMode.FULLSCREEN) {
+                windowModeReflectionFailed = true
+            }
         }
 
-        try {
+        runCatching {
             if (targetDisplayId != Display.DEFAULT_DISPLAY) {
                 options.launchDisplayId = targetDisplayId
             }
-        } catch (_: Exception) {
         }
 
-        try {
+        val started = runCatching {
             context.startActivity(launchIntent, options.toBundle())
-        } catch (_: Exception) {
+            true
+        }.getOrElse {
             runCatching {
                 val fallback = context.packageManager.getLaunchIntentForPackage(packageName)?.apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
-                if (fallback != null) context.startActivity(fallback)
-            }
+                if (fallback != null) {
+                    context.startActivity(fallback)
+                    true
+                } else {
+                    false
+                }
+            }.getOrDefault(false)
+        }
+
+        if (!started) {
+            Toast.makeText(context, "Không khởi chạy được ứng dụng", Toast.LENGTH_SHORT).show()
+        } else if (windowModeReflectionFailed) {
+            Toast.makeText(
+                context,
+                "Không ép được Cửa sổ nổi — hãy bật \"Cửa sổ dạng tự do\" trong Tùy chọn nhà phát triển",
+                Toast.LENGTH_LONG
+            ).show()
         }
     }
 
@@ -171,7 +191,9 @@ object FreeformLauncher {
     fun isAudioMuted(context: Context): Boolean {
         return try {
             val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-            (am?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 1) == 0
+            val ringerMuted = am?.ringerMode != AudioManager.RINGER_MODE_NORMAL
+            val mediaMuted = (am?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 1) == 0
+            mediaMuted || ringerMuted
         } catch (_: Exception) {
             false
         }

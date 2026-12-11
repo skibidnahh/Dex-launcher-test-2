@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import com.example.dexlauncher.AppInfo
+import com.example.dexlauncher.DexAccessibilityService
 import com.example.dexlauncher.DexViewModel
 import com.example.dexlauncher.FreeformLauncher
 import com.example.dexlauncher.LaunchMode
@@ -40,7 +41,12 @@ import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-/** Taskbar 42dp với icon ứng dụng thật đã ghim, ứng dụng gần đây, QuickActionPopover khi nhấn giữ và khay hệ thống. */
+/**
+ * Taskbar 42dp dùng chung cho cả Launcher và Accessibility Overlay:
+ *  - 3 nút góc trái (||| Đa nhiệm, □ Trang chủ, ◁ Quay lại) kích thước chạm >= 40dp
+ *  - Cụm giữa: Tìm kiếm, Ngăn ứng dụng, App thật đã ghim (hỗ trợ icon tuỳ chỉnh) & App gần đây
+ *  - Khay hệ thống bên phải: Âm lượng (xét cả ringer & media), Wi-Fi, Pin, Giờ/Ngày
+ */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun Taskbar(
@@ -48,9 +54,12 @@ fun Taskbar(
     onDrawer: () -> Unit,
     onTray: () -> Unit,
     onBack: () -> Unit,
-    onHome: () -> Unit = onBack,
+    onHome: () -> Unit,
+    onRecents: () -> Unit = { DexAccessibilityService.performRecents(vm.getApplication()) },
     onOpen: (String) -> Unit = {},
     onOpenWithMode: (String, LaunchMode) -> Unit = { pkg, _ -> onOpen(pkg) },
+    onRequestCustomIcon: ((AppInfo) -> Unit)? = null,
+    onSystemBarsRehide: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val ctx = LocalContext.current
@@ -76,7 +85,7 @@ fun Taskbar(
     val muted by produceState(FreeformLauncher.isAudioMuted(ctx)) {
         while (true) {
             value = FreeformLauncher.isAudioMuted(ctx)
-            delay(2500)
+            delay(2000)
         }
     }
     val recentPkgs by produceState(emptyList<String>(), vm.flag("recents")) {
@@ -86,10 +95,10 @@ fun Taskbar(
         }
     }
 
-    val pinnedApps = remember(vm.pinnedTaskbar.toList()) {
+    val pinnedApps = remember(vm.pinnedTaskbar.toList(), vm.apps.toList()) {
         vm.pinnedTaskbar.mapNotNull { vm.app(it) }
     }
-    val recentUnpinnedApps = remember(recentPkgs, pinnedApps) {
+    val recentUnpinnedApps = remember(recentPkgs, pinnedApps, vm.apps.toList()) {
         recentPkgs.filter { pkg -> pinnedApps.none { it.pkg == pkg } }
             .mapNotNull { vm.app(it) }
             .take(4)
@@ -102,31 +111,52 @@ fun Taskbar(
         if (menuAppKey != keyTag) return
         val isPinned = vm.isPinnedTaskbar(app.pkg)
         val locked = vm.flag("lockbar")
+        val hasCustomIcon = vm.customIcons.containsKey(app.pkg)
         val yOffsetPx = with(density) { -48.dp.roundToPx() }
         Popup(
             alignment = Alignment.BottomStart,
             offset = IntOffset(0, yOffsetPx),
-            onDismissRequest = { menuAppKey = null },
+            onDismissRequest = {
+                menuAppKey = null
+                onSystemBarsRehide()
+            },
             properties = PopupProperties(focusable = true)
         ) {
-            QuickActionPopover(
-                actions = listOf(
-                    QuickActionItem("Mở Cửa sổ nổi", Icons.Default.OpenInNew) {
+            val actions = buildList {
+                add(QuickActionItem("Mở Cửa sổ nổi", Icons.Default.OpenInNew) {
+                    menuAppKey = null
+                    onSystemBarsRehide()
+                    onOpenWithMode(app.pkg, LaunchMode.FREEFORM)
+                })
+                add(QuickActionItem("Mở Toàn màn hình", Icons.Default.Fullscreen) {
+                    menuAppKey = null
+                    onSystemBarsRehide()
+                    onOpenWithMode(app.pkg, LaunchMode.FULLSCREEN)
+                })
+                add(QuickActionItem("Chia đôi Trái", Icons.Default.VerticalSplit) {
+                    menuAppKey = null
+                    onSystemBarsRehide()
+                    onOpenWithMode(app.pkg, LaunchMode.SPLIT_LEFT)
+                })
+                add(QuickActionItem("Chia đôi Phải", Icons.Default.ViewSidebar) {
+                    menuAppKey = null
+                    onSystemBarsRehide()
+                    onOpenWithMode(app.pkg, LaunchMode.SPLIT_RIGHT)
+                })
+                if (onRequestCustomIcon != null) {
+                    add(QuickActionItem("Đổi icon bằng ảnh…", Icons.Default.Image, separatorBefore = true) {
                         menuAppKey = null
-                        onOpenWithMode(app.pkg, LaunchMode.FREEFORM)
-                    },
-                    QuickActionItem("Mở Toàn màn hình", Icons.Default.Fullscreen) {
-                        menuAppKey = null
-                        onOpenWithMode(app.pkg, LaunchMode.FULLSCREEN)
-                    },
-                    QuickActionItem("Chia đôi Trái", Icons.Default.VerticalSplit) {
-                        menuAppKey = null
-                        onOpenWithMode(app.pkg, LaunchMode.SPLIT_LEFT)
-                    },
-                    QuickActionItem("Chia đôi Phải", Icons.Default.ViewSidebar) {
-                        menuAppKey = null
-                        onOpenWithMode(app.pkg, LaunchMode.SPLIT_RIGHT)
-                    },
+                        onRequestCustomIcon(app)
+                    })
+                    if (hasCustomIcon) {
+                        add(QuickActionItem("Khôi phục icon gốc", Icons.Default.Restore) {
+                            menuAppKey = null
+                            onSystemBarsRehide()
+                            vm.clearCustomIcon(app.pkg)
+                        })
+                    }
+                }
+                add(
                     QuickActionItem(
                         label = if (isPinned) "Bỏ ghim Taskbar" else "Ghim vào Taskbar",
                         icon = Icons.Default.PushPin,
@@ -134,6 +164,7 @@ fun Taskbar(
                         separatorBefore = true
                     ) {
                         menuAppKey = null
+                        onSystemBarsRehide()
                         if (locked) {
                             Toast.makeText(ctx, "Thanh tác vụ đang bị khóa trong Cài đặt", Toast.LENGTH_SHORT).show()
                         } else if (isPinned) {
@@ -143,38 +174,52 @@ fun Taskbar(
                         }
                     }
                 )
-            )
+            }
+            QuickActionPopover(actions = actions)
         }
     }
 
-    Box(modifier.fillMaxWidth().height(42.dp).background(Color(0xB817184A))) {
-        // Cụm điều hướng bên trái (Recents / Home / Back)
+    Box(modifier.fillMaxWidth().height(42.dp).background(Color(0xC217184A))) {
+        // 3 nút điều hướng góc trái: ||| (Đa nhiệm), □ (Trang chủ), ◁ (Quay lại) - vùng chạm >= 40dp
         Row(
-            Modifier.align(Alignment.CenterStart).padding(start = 24.dp),
-            horizontalArrangement = Arrangement.spacedBy(18.dp),
+            Modifier.align(Alignment.CenterStart).padding(start = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
+            Box(
                 Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .clickable { onDrawer() }
-                    .padding(4.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable { onRecents() },
+                contentAlignment = Alignment.Center
             ) {
-                repeat(3) { Box(Modifier.size(2.dp, 15.dp).background(Color.White)) }
+                Row(horizontalArrangement = Arrangement.spacedBy(3.5.dp)) {
+                    repeat(3) { Box(Modifier.size(2.dp, 14.dp).background(Color.White)) }
+                }
             }
             Box(
                 Modifier
-                    .size(16.dp)
-                    .border(2.dp, Color.White, RoundedCornerShape(5.dp))
-                    .clickable { onHome() }
-            )
-            Icon(
-                Icons.AutoMirrored.Filled.ArrowBack,
-                contentDescription = "Quay lại",
-                tint = Color.White,
-                modifier = Modifier.size(18.dp).clickable { onBack() }
-            )
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable { onHome() },
+                contentAlignment = Alignment.Center
+            ) {
+                Box(Modifier.size(15.dp).border(2.dp, Color.White, RoundedCornerShape(4.dp)))
+            }
+            Box(
+                Modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable { onBack() },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "Quay lại",
+                    tint = Color.White,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
         }
 
         // Cụm giữa: Tìm kiếm, Ngăn ứng dụng, App thật đã ghim & App gần đây
@@ -183,22 +228,28 @@ fun Taskbar(
                 .align(Alignment.Center)
                 .widthIn(max = 560.dp)
                 .padding(horizontal = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(
-                Icons.Default.Search,
-                contentDescription = "Tìm ứng dụng",
-                tint = Color.White,
-                modifier = Modifier.size(20.dp).clickable { onDrawer() }
-            )
+            Box(
+                Modifier
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable { onDrawer() },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Default.Search, contentDescription = "Tìm ứng dụng", tint = Color.White, modifier = Modifier.size(20.dp))
+            }
             if (vm.flag("drawerBtn")) {
-                Icon(
-                    Icons.Default.Apps,
-                    contentDescription = "Ngăn ứng dụng",
-                    tint = Color.White,
-                    modifier = Modifier.size(22.dp).clickable { onDrawer() }
-                )
+                Box(
+                    Modifier
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { onDrawer() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Default.Apps, contentDescription = "Ngăn ứng dụng", tint = Color.White, modifier = Modifier.size(22.dp))
+                }
             }
 
             LazyRow(
@@ -217,7 +268,7 @@ fun Taskbar(
                                 )
                                 .padding(2.dp)
                         ) {
-                            AppTile(app, 28.dp)
+                            AppTile(app, 28.dp, customIconPath = vm.customIcons[app.pkg])
                             TaskbarPopover(app, keyTag)
                         }
                     }
@@ -245,7 +296,7 @@ fun Taskbar(
                                 .padding(horizontal = 2.dp, vertical = 1.dp)
                         ) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                AppTile(app, 26.dp)
+                                AppTile(app, 26.dp, customIconPath = vm.customIcons[app.pkg])
                                 Spacer(Modifier.height(1.dp))
                                 Box(
                                     Modifier
@@ -261,13 +312,14 @@ fun Taskbar(
             }
         }
 
-        // Khay hệ thống bên phải (Pin thật, Âm thanh, Wi-Fi, Giờ/Ngày)
+        // Khay hệ thống bên phải (Pin, Âm thanh, Wi-Fi, Giờ/Ngày)
         Row(
             Modifier
                 .align(Alignment.CenterEnd)
-                .padding(end = 20.dp)
-                .clickable { onTray() },
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                .clip(RoundedCornerShape(10.dp))
+                .clickable { onTray() }
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(
@@ -305,25 +357,5 @@ fun Taskbar(
                 textAlign = TextAlign.End
             )
         }
-    }
-}
-
-/** Thanh trạng thái khi DeX tắt (chế độ tablet). */
-@Composable
-fun TabletStatusBar(onClick: () -> Unit, modifier: Modifier = Modifier) {
-    val ctx = LocalContext.current
-    val now by produceState(LocalDateTime.now()) { while (true) { value = LocalDateTime.now(); delay(1000) } }
-    val wifiOn by produceState(FreeformLauncher.isWifiConnected(ctx)) {
-        while (true) { value = FreeformLauncher.isWifiConnected(ctx); delay(5000) }
-    }
-    val batteryPct by produceState(FreeformLauncher.readBatteryPct(ctx)) {
-        while (true) { value = FreeformLauncher.readBatteryPct(ctx); delay(15000) }
-    }
-    Row(modifier.fillMaxWidth().height(32.dp).clickable { onClick() }.padding(horizontal = 24.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(now.format(DateTimeFormatter.ofPattern("h:mm  EEE, M/d", Locale.ENGLISH)), color = Color.White, fontSize = 13.sp)
-        Spacer(Modifier.weight(1f))
-        Icon(if (wifiOn) Icons.Default.Wifi else Icons.Default.WifiOff, null, tint = Color.White, modifier = Modifier.size(16.dp))
-        Spacer(Modifier.width(10.dp))
-        Text("$batteryPct%", color = Color.White, fontSize = 12.sp)
     }
 }
