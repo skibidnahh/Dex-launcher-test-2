@@ -2,6 +2,7 @@ package com.example.dexlauncher
 
 import android.accessibilityservice.AccessibilityService
 import android.annotation.SuppressLint
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.graphics.PixelFormat
@@ -15,23 +16,10 @@ import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.widget.FrameLayout
 import android.widget.Toast
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.ComposeView
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
@@ -43,15 +31,26 @@ import androidx.savedstate.SavedStateRegistry
 import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
-import com.example.dexlauncher.ui.AppDrawer
-import com.example.dexlauncher.ui.QuickPanel
-import com.example.dexlauncher.ui.Taskbar
+import com.example.dexlauncher.ui.TaskbarOverlayHost
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+
+enum class AccessibilityStatus {
+    CONNECTED,
+    ENABLED_NOT_CONNECTED,
+    DISABLED
+}
 
 /**
- * AccessibilityService dựng thanh Taskbar nổi (TYPE_ACCESSIBILITY_OVERLAY) hiển thị trên mọi app khác:
- *  - Tự ẩn khi ở trong Launcher hoặc khi màn hình khóa (LOCK/EDIT) hoặc khi tắt DeX.
- *  - Tự mở rộng toàn màn hình có scrim khi mở App Drawer hoặc Quick Panel ngay từ overlay.
- *  - Thực thi GLOBAL_ACTION_RECENTS, Home về Launcher, GLOBAL_ACTION_BACK cho 3 nút góc.
+ * Tầng 1 Overlay: AccessibilityService dựng thanh Taskbar nổi (TYPE_ACCESSIBILITY_OVERLAY) hiển thị trên mọi app khác.
+ * - Gán instance trong onServiceConnected; xóa instance trong onUnbind, onDestroy, onInterrupt.
+ * - Kiểm tra trạng thái chuẩn bằng ComponentName.unflattenFromString và ACCESSIBILITY_ENABLED == 1.
+ * - Chỉ hiện khi dexOn = true, overlay_taskbar_enabled = true, màn hình bật, screen == DESKTOP,
+ *   không ở trong launcher và app foreground không nằm trong danh sách loại trừ.
  */
 @SuppressLint("AccessibilityPolicy")
 class DexAccessibilityService : AccessibilityService() {
@@ -82,7 +81,7 @@ class DexAccessibilityService : AccessibilityService() {
 
     private lateinit var vm: DexViewModel
     private lateinit var windowManager: WindowManager
-    private lateinit var composeOwner: ServiceComposeOwner
+    private var composeOwner: ServiceComposeOwner? = null
     private var rootContainer: FrameLayout? = null
     private var layoutParams: WindowManager.LayoutParams? = null
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -90,25 +89,30 @@ class DexAccessibilityService : AccessibilityService() {
     private var foregroundPkg by mutableStateOf("")
     private var overlayDrawer by mutableStateOf(false)
     private var overlayQp by mutableStateOf(false)
-    private var overlayRevealed by mutableStateOf(false)
+    private var lastTouchMs by mutableLongStateOf(System.currentTimeMillis())
     private var cascadeCount by mutableIntStateOf(0)
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
+        isConnected = true
+        isConnectedFlow.value = true
+
         vm = DexApp.vm(this)
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         composeOwner = ServiceComposeOwner(this).apply { start() }
         attachOverlay()
+        vm.overlayEventSignal++
     }
 
-    private fun dpToPx(dp: Int): Int = (dp * resources.displayMetrics.density).toInt()
+    private fun dpToPx(dp: Int): Int = (dp * resources.displayMetrics.density).toInt().coerceAtLeast(1)
 
     private fun attachOverlay() {
-        val barHeight = dpToPx(42)
+        detachOverlayView()
+        val owner = composeOwner ?: return
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
-            barHeight,
+            dpToPx(42),
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
@@ -133,9 +137,9 @@ class DexAccessibilityService : AccessibilityService() {
         }
 
         val composeView = ComposeView(this).apply {
-            setViewTreeLifecycleOwner(composeOwner)
-            setViewTreeSavedStateRegistryOwner(composeOwner)
-            setViewTreeViewModelStoreOwner(composeOwner)
+            setViewTreeLifecycleOwner(owner)
+            setViewTreeSavedStateRegistryOwner(owner)
+            setViewTreeViewModelStoreOwner(owner)
             setContent {
                 MaterialTheme(colorScheme = darkColorScheme()) {
                     OverlayContent()
@@ -149,134 +153,106 @@ class DexAccessibilityService : AccessibilityService() {
         syncOverlayLayout()
     }
 
+    private fun detachOverlayView() {
+        runCatching { rootContainer?.let { windowManager.removeViewImmediate(it) } }
+        rootContainer = null
+    }
+
+    private fun shouldDisplayOverlay(): Boolean {
+        if (!::vm.isInitialized) return false
+        val pkg = foregroundPkg
+        return vm.dexOn &&
+            vm.flag("overlay_taskbar_enabled") &&
+            vm.screen == Screen.DESKTOP &&
+            vm.isScreenActive &&
+            !vm.isLauncherForeground &&
+            pkg.isNotBlank() &&
+            pkg != packageName &&
+            !vm.isAppExcludedFromOverlay(pkg)
+    }
+
+    private fun effectiveCollapsed(): Boolean {
+        val pkg = foregroundPkg
+        if (pkg.isBlank()) return false
+        return vm.isOverlayCollapsedFor(pkg)
+    }
+
     @Composable
     private fun OverlayContent() {
-        val shouldShowOverlay = vm.dexOn &&
-            vm.screen == Screen.DESKTOP &&
-            !vm.isLauncherForeground &&
-            foregroundPkg != packageName &&
-            vm.isScreenActive
-
-        val autoHide = vm.flag("autohide")
+        val shouldShow = shouldDisplayOverlay()
+        val collapsed = effectiveCollapsed()
         val isExpanded = overlayDrawer || overlayQp
+        val autoSec = vm.int("overlay_autohide_sec").coerceAtLeast(0)
+        val effectiveAutoSec = when {
+            autoSec > 0 -> autoSec
+            vm.flag("autohide") -> 4
+            else -> 0
+        }
 
-        LaunchedEffect(shouldShowOverlay, isExpanded, autoHide, overlayRevealed, vm.overlayEventSignal) {
-            if (!shouldShowOverlay && (overlayDrawer || overlayQp)) {
+        LaunchedEffect(shouldShow, isExpanded, collapsed, vm.overlayEventSignal) {
+            if (!shouldShow && (overlayDrawer || overlayQp)) {
                 overlayDrawer = false
                 overlayQp = false
-                overlayRevealed = false
             }
             syncOverlayLayout()
         }
 
-        if (!shouldShowOverlay) return
-
-        val collapsedAutoHide = autoHide && !overlayRevealed && !isExpanded
-
-        if (collapsedAutoHide) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
-                Box(
-                    Modifier
-                        .padding(bottom = 2.dp)
-                        .clip(CircleShape)
-                        .background(Color(0x9917184A))
-                        .clickable { overlayRevealed = true }
-                        .padding(horizontal = 20.dp, vertical = 2.dp)
-                ) {
-                    Text("Taskbar", color = Color.White.copy(alpha = 0.88f), fontSize = 10.sp)
+        // Tự ẩn sau N giây không chạm vào taskbar
+        LaunchedEffect(shouldShow, collapsed, isExpanded, effectiveAutoSec, foregroundPkg) {
+            if (!shouldShow || collapsed || isExpanded || effectiveAutoSec <= 0) return@LaunchedEffect
+            val pkgAtStart = foregroundPkg
+            while (shouldDisplayOverlay() && !effectiveCollapsed() && !overlayDrawer && !overlayQp && foregroundPkg == pkgAtStart) {
+                delay(500L)
+                if (System.currentTimeMillis() - lastTouchMs >= effectiveAutoSec * 1000L) {
+                    vm.setOverlayCollapsedFor(pkgAtStart, true)
+                    break
                 }
             }
-            return
         }
 
-        Box(Modifier.fillMaxSize()) {
-            // Khi Drawer hoặc QuickPanel đang mở, hiện scrim toàn màn hình chạm-để-đóng
-            if (isExpanded) {
-                Box(
-                    Modifier
-                        .fillMaxSize()
-                        .background(Color(0x33000000))
-                        .pointerInput(Unit) {
-                            detectTapGestures {
-                                overlayDrawer = false
-                                overlayQp = false
-                                if (autoHide) overlayRevealed = false
-                            }
-                        }
-                )
-            }
+        if (!shouldShow) return
 
-            if (overlayDrawer) {
-                AppDrawer(
-                    vm = vm,
-                    dimmed = false,
-                    onOpen = { pkg -> launchFromOverlay(pkg, null) },
-                    onGhost = {},
-                    onOpenWithMode = { pkg, mode -> launchFromOverlay(pkg, mode) },
-                    onCloseDrawer = { overlayDrawer = false },
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = 54.dp)
-                        .widthIn(max = 567.dp)
-                        .fillMaxWidth(0.92f)
-                        .heightIn(max = 460.dp)
-                )
+        TaskbarOverlayHost(
+            vm = vm,
+            drawerOpen = overlayDrawer,
+            qpOpen = overlayQp,
+            collapsed = collapsed,
+            onSetDrawer = {
+                overlayDrawer = it
+                syncOverlayLayout()
+            },
+            onSetQp = {
+                overlayQp = it
+                syncOverlayLayout()
+            },
+            onSetCollapsed = { next ->
+                val pkg = foregroundPkg
+                if (pkg.isNotBlank()) vm.setOverlayCollapsedFor(pkg, next)
+                if (!next) lastTouchMs = System.currentTimeMillis()
+                syncOverlayLayout()
+            },
+            onUserTouch = { lastTouchMs = System.currentTimeMillis() },
+            onLaunchApp = { pkg, mode -> launchFromOverlay(pkg, mode) },
+            onOpenSettings = { openLauncherSettingsFromOverlay() },
+            onRecents = {
+                overlayDrawer = false
+                overlayQp = false
+                performGlobalAction(GLOBAL_ACTION_RECENTS)
+            },
+            onHome = {
+                overlayDrawer = false
+                overlayQp = false
+                performHome(this@DexAccessibilityService)
+            },
+            onBack = {
+                performGlobalAction(GLOBAL_ACTION_BACK)
             }
-
-            if (overlayQp) {
-                QuickPanel(
-                    vm = vm,
-                    onClose = { overlayQp = false },
-                    onOpenSettings = {
-                        overlayQp = false
-                        openLauncherSettingsFromOverlay()
-                    },
-                    anchoredTop = false,
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(end = 15.dp, bottom = 50.dp)
-                )
-            }
-
-            Taskbar(
-                vm = vm,
-                onDrawer = {
-                    overlayDrawer = !overlayDrawer
-                    overlayQp = false
-                },
-                onTray = {
-                    overlayQp = !overlayQp
-                    overlayDrawer = false
-                },
-                onBack = {
-                    if (isExpanded) {
-                        overlayDrawer = false
-                        overlayQp = false
-                    } else {
-                        performGlobalAction(GLOBAL_ACTION_BACK)
-                    }
-                },
-                onHome = {
-                    overlayDrawer = false
-                    overlayQp = false
-                    goHomeToLauncher()
-                },
-                onRecents = {
-                    overlayDrawer = false
-                    overlayQp = false
-                    performGlobalAction(GLOBAL_ACTION_RECENTS)
-                },
-                onOpen = { pkg -> launchFromOverlay(pkg, null) },
-                onOpenWithMode = { pkg, mode -> launchFromOverlay(pkg, mode) },
-                modifier = Modifier.align(Alignment.BottomCenter)
-            )
-        }
+        )
     }
 
     private fun launchFromOverlay(pkg: String, explicitMode: LaunchMode?) {
         overlayDrawer = false
         overlayQp = false
-        if (vm.flag("autohide")) overlayRevealed = false
         if (pkg == InstalledApps.SETTINGS_ID) {
             openLauncherSettingsFromOverlay()
             return
@@ -292,19 +268,6 @@ class DexAccessibilityService : AccessibilityService() {
         )
     }
 
-    private fun goHomeToLauncher() {
-        runCatching {
-            val intent = Intent(Intent.ACTION_MAIN).apply {
-                addCategory(Intent.CATEGORY_HOME)
-                setPackage(packageName)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-            }
-            startActivity(intent)
-        }.onFailure {
-            performGlobalAction(GLOBAL_ACTION_HOME)
-        }
-    }
-
     private fun openLauncherSettingsFromOverlay() {
         runCatching {
             val intent = Intent(this, MainActivity::class.java).apply {
@@ -318,12 +281,7 @@ class DexAccessibilityService : AccessibilityService() {
     private fun syncOverlayLayout() {
         val container = rootContainer ?: return
         val params = layoutParams ?: return
-        val shouldShow = ::vm.isInitialized &&
-            vm.dexOn &&
-            vm.screen == Screen.DESKTOP &&
-            !vm.isLauncherForeground &&
-            foregroundPkg != packageName &&
-            vm.isScreenActive
+        val shouldShow = shouldDisplayOverlay()
 
         if (!shouldShow) {
             container.visibility = View.GONE
@@ -335,16 +293,16 @@ class DexAccessibilityService : AccessibilityService() {
         } else {
             container.visibility = View.VISIBLE
             val isExpanded = overlayDrawer || overlayQp
-            val collapsedAutoHide = vm.flag("autohide") && !overlayRevealed && !isExpanded
+            val collapsed = effectiveCollapsed() && !isExpanded
             if (isExpanded) {
                 params.width = WindowManager.LayoutParams.MATCH_PARENT
                 params.height = WindowManager.LayoutParams.MATCH_PARENT
                 params.gravity = Gravity.BOTTOM or Gravity.START
                 params.flags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                     WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
-            } else if (collapsedAutoHide) {
+            } else if (collapsed) {
                 params.width = dpToPx(140)
-                params.height = dpToPx(20)
+                params.height = dpToPx(18)
                 params.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
                 params.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                     WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
@@ -362,47 +320,94 @@ class DexAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
+        val type = event?.eventType ?: return
+        if (type != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
+            type != AccessibilityEvent.TYPE_WINDOWS_CHANGED
+        ) return
         val pkg = event.packageName?.toString() ?: return
-        // Bỏ qua các lớp phủ hệ thống tạm thời (SystemUI thanh âm lượng/thông báo) nếu không phải cửa sổ app chính
         if (pkg == "com.android.systemui" || pkg == "android") return
         mainHandler.post {
             foregroundPkg = pkg
-            if (pkg != packageName && vm.flag("autohide")) {
-                overlayRevealed = false
+            if (::vm.isInitialized) {
+                vm.foregroundPkg = pkg
             }
+            lastTouchMs = System.currentTimeMillis()
             syncOverlayLayout()
         }
     }
 
-    override fun onInterrupt() {}
+    override fun onInterrupt() {
+        if (instance === this) {
+            instance = null
+            isConnected = false
+            isConnectedFlow.value = false
+        }
+    }
+
+    override fun onUnbind(intent: Intent?): Boolean {
+        if (instance === this) {
+            instance = null
+            isConnected = false
+            isConnectedFlow.value = false
+        }
+        detachOverlayView()
+        if (::vm.isInitialized) vm.overlayEventSignal++
+        return super.onUnbind(intent)
+    }
 
     override fun onDestroy() {
         super.onDestroy()
-        instance = null
-        runCatching { rootContainer?.let { windowManager.removeViewImmediate(it) } }
-        rootContainer = null
-        if (::composeOwner.isInitialized) composeOwner.destroy()
+        if (instance === this) {
+            instance = null
+            isConnected = false
+            isConnectedFlow.value = false
+        }
+        detachOverlayView()
+        composeOwner?.destroy()
+        composeOwner = null
+        if (::vm.isInitialized) vm.overlayEventSignal++
     }
 
     companion object {
         const val EXTRA_OPEN_SETTINGS = "extra_open_settings"
+        private val fallbackScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
         @Volatile
         var instance: DexAccessibilityService? = null
             private set
 
-        fun isEnabled(context: Context): Boolean {
-            if (instance != null) return true
-            val expected = "${context.packageName}/${DexAccessibilityService::class.java.name}"
-            val flat = "${context.packageName}/.${DexAccessibilityService::class.java.simpleName}"
+        val isConnectedFlow = MutableStateFlow(false)
+        var isConnected by mutableStateOf(false)
+            private set
+
+        fun getStatus(context: Context): AccessibilityStatus {
+            if (instance != null) return AccessibilityStatus.CONNECTED
+            val listed = isListedAndEnabledInSettings(context)
+            return if (listed) AccessibilityStatus.ENABLED_NOT_CONNECTED else AccessibilityStatus.DISABLED
+        }
+
+        private fun isListedAndEnabledInSettings(context: Context): Boolean {
             return runCatching {
-                val enabled = Settings.Secure.getString(
+                val accOn = Settings.Secure.getInt(
+                    context.contentResolver,
+                    Settings.Secure.ACCESSIBILITY_ENABLED,
+                    0
+                ) == 1
+                if (!accOn) return false
+                val enabledRaw = Settings.Secure.getString(
                     context.contentResolver,
                     Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
                 ) ?: return false
-                enabled.contains(expected) || enabled.contains(flat)
+                val targetCn = ComponentName(context, DexAccessibilityService::class.java)
+                enabledRaw.split(':').any { token ->
+                    val trimmed = token.trim()
+                    if (trimmed.isEmpty()) false
+                    else ComponentName.unflattenFromString(trimmed) == targetCn
+                }
             }.getOrDefault(false)
         }
+
+        fun isEnabled(context: Context): Boolean = getStatus(context) == AccessibilityStatus.CONNECTED
 
         fun openAccessibilitySettings(context: Context, toastMsg: String? = null) {
             if (!toastMsg.isNullOrBlank()) {
@@ -419,21 +424,73 @@ class DexAccessibilityService : AccessibilityService() {
             }
         }
 
+        /** Nút Trang chủ (□): luôn chạy bằng Intent HOME, KHÔNG phụ thuộc Trợ năng. */
+        fun performHome(context: Context): Boolean {
+            val startedOwnHome = runCatching {
+                val intent = Intent(Intent.ACTION_MAIN).apply {
+                    addCategory(Intent.CATEGORY_HOME)
+                    setPackage(context.packageName)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                }
+                context.startActivity(intent)
+                true
+            }.getOrDefault(false)
+            if (startedOwnHome) return true
+
+            val startedAnyHome = runCatching {
+                val intent = Intent(Intent.ACTION_MAIN).apply {
+                    addCategory(Intent.CATEGORY_HOME)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(intent)
+                true
+            }.getOrDefault(false)
+            if (startedAnyHome) return true
+
+            return instance?.performGlobalAction(GLOBAL_ACTION_HOME) ?: false
+        }
+
+        /** Nút Đa nhiệm (|||): ưu tiên Trợ năng; fallback Shizuku `input keyevent 187`. */
         fun performRecents(context: Context): Boolean {
             val svc = instance
             if (svc != null) {
                 return svc.performGlobalAction(GLOBAL_ACTION_RECENTS)
             }
-            openAccessibilitySettings(context, "Hãy bật Dịch vụ Taskbar trong Trợ năng để dùng nút Đa nhiệm")
+            if (ShizukuBridge.isReady(context)) {
+                fallbackScope.launch {
+                    val res = ShizukuBridge.runShell(context, "input keyevent 187")
+                    if (!res.ok) {
+                        Toast.makeText(context, "Lỗi Đa nhiệm qua Shizuku: ${res.output}", Toast.LENGTH_SHORT).show()
+                    }
+                }
+                return true
+            }
+            openAccessibilitySettings(
+                context,
+                "Hãy bật Dịch vụ Taskbar trong Trợ năng hoặc cấp quyền Shizuku để dùng nút Đa nhiệm"
+            )
             return false
         }
 
+        /** Nút Quay lại (◁): ưu tiên Trợ năng; fallback Shizuku `input keyevent 4`. */
         fun performBack(context: Context): Boolean {
             val svc = instance
             if (svc != null) {
                 return svc.performGlobalAction(GLOBAL_ACTION_BACK)
             }
-            openAccessibilitySettings(context, "Hãy bật Dịch vụ Taskbar trong Trợ năng để dùng nút Quay lại")
+            if (ShizukuBridge.isReady(context)) {
+                fallbackScope.launch {
+                    val res = ShizukuBridge.runShell(context, "input keyevent 4")
+                    if (!res.ok) {
+                        Toast.makeText(context, "Lỗi Quay lại qua Shizuku: ${res.output}", Toast.LENGTH_SHORT).show()
+                    }
+                }
+                return true
+            }
+            openAccessibilitySettings(
+                context,
+                "Hãy bật Dịch vụ Taskbar trong Trợ năng hoặc cấp quyền Shizuku để dùng nút Quay lại"
+            )
             return false
         }
     }

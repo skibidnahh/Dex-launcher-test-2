@@ -86,15 +86,16 @@ fun DexToggle(
     }
 }
 
-/* ───────── 2) ICON APP (ưu tiên ảnh icon tuỳ chỉnh, rồi icon thật, hoặc chữ cái) ───────── */
+/* ───────── 2) ICON APP (ưu tiên: icon riêng > gói icon > icon hệ thống > chữ cái) ───────── */
 @Composable
 fun AppTile(
     app: AppInfo,
     size: Dp = 42.dp,
-    customIconPath: String? = null
+    customIconPath: String? = null,
+    packIcon: ImageBitmap? = null
 ) {
     val customBmp = remember(customIconPath) { CustomIconHelper.loadBitmap(customIconPath) }
-    val displayBmp = customBmp ?: app.icon
+    val displayBmp = customBmp ?: packIcon ?: app.icon
     Box(Modifier.size(size).clip(RoundedCornerShape(size * 0.28f)), contentAlignment = Alignment.Center) {
         if (displayBmp != null) {
             Image(displayBmp, app.label, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
@@ -112,10 +113,11 @@ fun AppIconCell(
     iconSize: Dp = 42.dp,
     showLabel: Boolean = true,
     labelSize: TextUnit = 11.sp,
-    customIconPath: String? = null
+    customIconPath: String? = null,
+    packIcon: ImageBitmap? = null
 ) {
     Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
-        AppTile(app, iconSize, customIconPath = customIconPath)
+        AppTile(app, iconSize, customIconPath = customIconPath, packIcon = packIcon)
         if (showLabel) {
             Spacer(Modifier.height(5.dp))
             Text(

@@ -16,6 +16,7 @@ import android.hardware.camera2.CameraManager
 import android.location.LocationManager
 import android.media.AudioManager
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.Uri
 import android.net.wifi.WifiManager
@@ -42,6 +43,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
@@ -69,8 +71,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
+import com.example.dexlauncher.DexAccessibilityService
 import com.example.dexlauncher.DexViewModel
 import com.example.dexlauncher.FreeformLauncher
+import com.example.dexlauncher.ShizukuBridge
+import com.example.dexlauncher.ShizukuStatus
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 private val Glass = Color(0x1FFFFFFF)
 private val Lilac = Color(0xFFC2B2F6)
@@ -83,6 +90,7 @@ private val AllQuickTiles = listOf(
     QuickTileDef("qs_rot", "Tự xoay", Icons.Default.ScreenRotation),
     QuickTileDef("qs_dnd", "Không làm phiền", Icons.Default.DoNotDisturbOn),
     QuickTileDef("qs_vib", "Chuông / Rung", Icons.Default.Vibration),
+    QuickTileDef("qs_overlay", "Taskbar nổi", Icons.Default.Layers),
     QuickTileDef("qs_wifi", "Wi-Fi", Icons.Default.Wifi),
     QuickTileDef("qs_data", "Dữ liệu di động", Icons.Default.SwapVert),
     QuickTileDef("qs_bt", "Bluetooth", Icons.Default.Bluetooth),
@@ -227,11 +235,16 @@ fun QuickPanel(
     val am = remember { ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager }
     val nm = remember { ctx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager }
     val camMgr = remember { ctx.getSystemService(Context.CAMERA_SERVICE) as? CameraManager }
+    val connMgr = remember { ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager }
+    val scope = rememberCoroutineScope()
 
     var isEditMode by remember { mutableStateOf(false) }
     var state by remember { mutableStateOf(readSystemQuickState(ctx)) }
     var torchOn by remember { mutableStateOf(false) }
     var swipeCloseAccum by remember { mutableFloatStateOf(0f) }
+    val busyKeys = remember { mutableStateMapOf<String, Boolean>() }
+    val shizukuStatus = ShizukuBridge.status
+    val shizukuReady = shizukuStatus == ShizukuStatus.READY
 
     val torchCameraId = remember {
         runCatching {
@@ -246,9 +259,11 @@ fun QuickPanel(
         }.getOrNull()
     }
 
-    // Đăng ký Receiver + ContentObserver + TorchCallback liên tục khi QuickPanel mở; dọn sạch khi đóng
+    // Đăng ký Receiver + ContentObserver + NetworkCallback + TorchCallback liên tục khi QuickPanel mở; dọn sạch khi đóng
     DisposableEffect(ctx) {
         state = readSystemQuickState(ctx)
+        ShizukuBridge.refreshStatus(ctx)
+        val mainHandler = Handler(Looper.getMainLooper())
 
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(c: Context?, i: Intent?) {
@@ -280,7 +295,20 @@ fun QuickPanel(
             }
         }
 
-        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+        val networkCallback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                mainHandler.post { state = readSystemQuickState(ctx) }
+            }
+            override fun onLost(network: Network) {
+                mainHandler.post { state = readSystemQuickState(ctx) }
+            }
+            override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                mainHandler.post { state = readSystemQuickState(ctx) }
+            }
+        }
+        runCatching { connMgr?.registerDefaultNetworkCallback(networkCallback) }
+
+        val observer = object : ContentObserver(mainHandler) {
             override fun onChange(selfChange: Boolean) {
                 state = readSystemQuickState(ctx)
             }
@@ -294,10 +322,11 @@ fun QuickPanel(
                 if (cameraId == torchCameraId) torchOn = enabled
             }
         }
-        runCatching { camMgr?.registerTorchCallback(torchCallback, Handler(Looper.getMainLooper())) }
+        runCatching { camMgr?.registerTorchCallback(torchCallback, mainHandler) }
 
         onDispose {
             runCatching { ctx.unregisterReceiver(receiver) }
+            runCatching { connMgr?.unregisterNetworkCallback(networkCallback) }
             runCatching { ctx.contentResolver.unregisterContentObserver(observer) }
             runCatching { camMgr?.unregisterTorchCallback(torchCallback) }
         }
@@ -305,6 +334,25 @@ fun QuickPanel(
 
     fun refreshState() {
         state = readSystemQuickState(ctx)
+    }
+
+    fun runQuickShell(key: String, command: String, failMsg: String, fallback: (() -> Unit)? = null) {
+        if (busyKeys[key] == true) return
+        scope.launch {
+            busyKeys[key] = true
+            val res = ShizukuBridge.runShell(ctx, command)
+            delay(350L)
+            refreshState()
+            busyKeys[key] = false
+            if (!res.ok) {
+                if (fallback != null) {
+                    Toast.makeText(ctx, "$failMsg (${res.output.ifBlank { "mã ${res.exitCode}" }}) — mở cài đặt", Toast.LENGTH_SHORT).show()
+                    fallback()
+                } else {
+                    Toast.makeText(ctx, "$failMsg: ${res.output.ifBlank { "Lỗi mã ${res.exitCode}" }}", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
     }
 
     fun openSystemActivity(intent: Intent, fallbackMsg: String) {
@@ -371,20 +419,30 @@ fun QuickPanel(
                 }
             }
             "qs_rot" -> {
-                if (ensureWriteSettings()) {
+                if (Settings.System.canWrite(ctx)) {
                     runCatching {
                         Settings.System.putInt(ctx.contentResolver, Settings.System.ACCELEROMETER_ROTATION, if (state.autoRotate) 0 else 1)
                         refreshState()
                     }.onFailure { Toast.makeText(ctx, "Không thể đổi tự xoay", Toast.LENGTH_SHORT).show() }
+                } else if (shizukuReady) {
+                    val next = if (state.autoRotate) 0 else 1
+                    runQuickShell("qs_rot", "settings put system accelerometer_rotation $next", "Không thể đổi tự xoay")
+                } else {
+                    ensureWriteSettings()
                 }
             }
             "qs_dnd" -> {
-                if (ensureDndPolicy()) {
+                if (nm != null && nm.isNotificationPolicyAccessGranted) {
                     runCatching {
                         val next = if (state.dndOn) NotificationManager.INTERRUPTION_FILTER_ALL else NotificationManager.INTERRUPTION_FILTER_PRIORITY
-                        nm?.setInterruptionFilter(next)
+                        nm.setInterruptionFilter(next)
                         refreshState()
                     }.onFailure { Toast.makeText(ctx, "Không thể bật/tắt Không làm phiền", Toast.LENGTH_SHORT).show() }
+                } else if (shizukuReady) {
+                    val cmd = if (state.dndOn) "cmd notification set_dnd off" else "cmd notification set_dnd priority"
+                    runQuickShell("qs_dnd", cmd, "Không thể bật/tắt Không làm phiền")
+                } else {
+                    ensureDndPolicy()
                 }
             }
             "qs_vib" -> {
@@ -395,33 +453,102 @@ fun QuickPanel(
                 }
                 applyRingerMode(next)
             }
+            "qs_overlay" -> {
+                val next = !vm.flag("overlay_taskbar_enabled")
+                vm.setFlag("overlay_taskbar_enabled", next)
+                if (next && !Settings.canDrawOverlays(ctx) && DexAccessibilityService.instance == null) {
+                    Toast.makeText(ctx, "Hãy cấp quyền Hiển thị trên ứng dụng khác (Overlay) hoặc bật Trợ năng", Toast.LENGTH_LONG).show()
+                    openSystemActivity(
+                        Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${ctx.packageName}")),
+                        "Không mở được trang cấp quyền Overlay"
+                    )
+                } else {
+                    Toast.makeText(ctx, if (next) "Đã bật Taskbar nổi trên mọi app" else "Đã tắt Taskbar nổi", Toast.LENGTH_SHORT).show()
+                }
+            }
             "qs_wifi" -> {
-                val act = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) Settings.Panel.ACTION_WIFI else Settings.ACTION_WIFI_SETTINGS
-                openSystemActivity(Intent(act), "Không mở được bảng Wi-Fi")
+                if (shizukuReady) {
+                    runQuickShell("qs_wifi", if (state.wifiOn) "svc wifi disable" else "svc wifi enable", "Không thể bật/tắt Wi-Fi")
+                } else {
+                    Toast.makeText(ctx, "Cài Shizuku để bật/tắt Wi-Fi ngay tại đây", Toast.LENGTH_SHORT).show()
+                    val act = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) Settings.Panel.ACTION_WIFI else Settings.ACTION_WIFI_SETTINGS
+                    openSystemActivity(Intent(act), "Không mở được bảng Wi-Fi")
+                }
             }
             "qs_data" -> {
-                val act = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) Settings.Panel.ACTION_INTERNET_CONNECTIVITY else Settings.ACTION_DATA_ROAMING_SETTINGS
-                openSystemActivity(Intent(act), "Không mở được cài đặt Dữ liệu di động")
+                if (shizukuReady) {
+                    runQuickShell("qs_data", if (state.mobileDataOn) "svc data disable" else "svc data enable", "Không thể bật/tắt Dữ liệu di động")
+                } else {
+                    Toast.makeText(ctx, "Cài Shizuku để bật/tắt Dữ liệu di động ngay tại đây", Toast.LENGTH_SHORT).show()
+                    val act = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) Settings.Panel.ACTION_INTERNET_CONNECTIVITY else Settings.ACTION_DATA_ROAMING_SETTINGS
+                    openSystemActivity(Intent(act), "Không mở được cài đặt Dữ liệu di động")
+                }
             }
-            "qs_bt" -> openSystemActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS), "Không mở được cài đặt Bluetooth")
-            "qs_airplane" -> openSystemActivity(Intent(Settings.ACTION_AIRPLANE_MODE_SETTINGS), "Không mở được Chế độ máy bay")
-            "qs_location" -> openSystemActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS), "Không mở được cài đặt Vị trí")
+            "qs_bt" -> {
+                if (shizukuReady) {
+                    runQuickShell("qs_bt", if (state.btOn) "svc bluetooth disable" else "svc bluetooth enable", "Không thể bật/tắt Bluetooth")
+                } else {
+                    Toast.makeText(ctx, "Cài Shizuku để bật/tắt Bluetooth ngay tại đây", Toast.LENGTH_SHORT).show()
+                    openSystemActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS), "Không mở được cài đặt Bluetooth")
+                }
+            }
+            "qs_airplane" -> {
+                if (shizukuReady) {
+                    val cmd = if (state.airplaneOn) "cmd connectivity airplane-mode disable" else "cmd connectivity airplane-mode enable"
+                    runQuickShell("qs_airplane", cmd, "Không thể đổi Chế độ máy bay")
+                } else {
+                    Toast.makeText(ctx, "Cài Shizuku để bật/tắt Chế độ máy bay ngay tại đây", Toast.LENGTH_SHORT).show()
+                    openSystemActivity(Intent(Settings.ACTION_AIRPLANE_MODE_SETTINGS), "Không mở được Chế độ máy bay")
+                }
+            }
+            "qs_location" -> {
+                if (shizukuReady) {
+                    val cmd = "cmd location set-location-enabled ${!state.locationOn}"
+                    runQuickShell("qs_location", cmd, "Không thể bật/tắt Vị trí")
+                } else {
+                    openSystemActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS), "Không mở được cài đặt Vị trí")
+                }
+            }
             "qs_nfc" -> {
                 if (NfcAdapter.getDefaultAdapter(ctx) == null) {
                     Toast.makeText(ctx, "Thiết bị không hỗ trợ NFC", Toast.LENGTH_SHORT).show()
+                } else if (shizukuReady) {
+                    runQuickShell("qs_nfc", if (state.nfcOn) "svc nfc disable" else "svc nfc enable", "Không thể bật/tắt NFC")
                 } else {
                     openSystemActivity(Intent(Settings.ACTION_NFC_SETTINGS), "Không mở được cài đặt NFC")
                 }
             }
             "qs_hotspot" -> {
-                val started = runCatching {
-                    ctx.startActivity(Intent("android.settings.TETHER_SETTINGS").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                    true
-                }.getOrDefault(false)
-                if (!started) openSystemActivity(Intent(Settings.ACTION_WIRELESS_SETTINGS), "Không mở được cài đặt Điểm phát sóng")
+                val openTether = {
+                    val started = runCatching {
+                        ctx.startActivity(Intent("android.settings.TETHER_SETTINGS").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        true
+                    }.getOrDefault(false)
+                    if (!started) openSystemActivity(Intent(Settings.ACTION_WIRELESS_SETTINGS), "Không mở được cài đặt Điểm phát sóng")
+                }
+                if (shizukuReady) {
+                    val cmd = if (state.hotspotOn) "cmd wifi stop-softap" else "cmd wifi start-softap dexlauncher open"
+                    runQuickShell("qs_hotspot", cmd, "Không bật/tắt trực tiếp được Hotspot", fallback = openTether)
+                } else {
+                    openTether()
+                }
             }
-            "qs_saver" -> openSystemActivity(Intent(Settings.ACTION_BATTERY_SAVER_SETTINGS), "Không mở được cài đặt Tiết kiệm pin")
-            "qs_dark" -> openSystemActivity(Intent(Settings.ACTION_DISPLAY_SETTINGS), "Không mở được cài đặt Hiển thị / Chế độ tối")
+            "qs_saver" -> {
+                if (shizukuReady) {
+                    val next = if (state.powerSaverOn) 0 else 1
+                    runQuickShell("qs_saver", "settings put global low_power $next", "Không thể đổi Tiết kiệm pin")
+                } else {
+                    openSystemActivity(Intent(Settings.ACTION_BATTERY_SAVER_SETTINGS), "Không mở được cài đặt Tiết kiệm pin")
+                }
+            }
+            "qs_dark" -> {
+                if (shizukuReady) {
+                    val cmd = if (state.darkModeOn) "cmd uimode night no" else "cmd uimode night yes"
+                    runQuickShell("qs_dark", cmd, "Không thể đổi Chế độ tối")
+                } else {
+                    openSystemActivity(Intent(Settings.ACTION_DISPLAY_SETTINGS), "Không mở được cài đặt Hiển thị / Chế độ tối")
+                }
+            }
             "qs_mir" -> openSystemActivity(Intent(Settings.ACTION_CAST_SETTINGS), "Thiết bị không có cài đặt Phản chiếu / Cast")
             "qs_rec" -> {
                 val candidates = listOf(
@@ -460,6 +587,7 @@ fun QuickPanel(
             "qs_rot" -> state.autoRotate
             "qs_dnd" -> state.dndOn
             "qs_vib" -> state.ringerMode != AudioManager.RINGER_MODE_NORMAL
+            "qs_overlay" -> vm.flag("overlay_taskbar_enabled")
             "qs_wifi" -> state.wifiOn
             "qs_data" -> state.mobileDataOn
             "qs_bt" -> state.btOn
@@ -583,22 +711,46 @@ fun QuickPanel(
                                     Pill(
                                         title = "Wi-Fi",
                                         sub = when {
+                                            busyKeys["qs_wifi"] == true -> "Đang xử lý…"
                                             state.wifiConnected -> "Đã kết nối"
                                             state.wifiOn -> "Đang bật"
+                                            !shizukuReady -> "Mở bảng (cần Shizuku)"
                                             else -> "Đã tắt"
                                         },
                                         icon = if (state.wifiOn) Icons.Default.Wifi else Icons.Default.WifiOff,
                                         on = state.wifiOn || state.wifiConnected,
+                                        busy = busyKeys["qs_wifi"] == true,
                                         modifier = Modifier.weight(1f)
                                     ) { handleTileClick("qs_wifi") }
 
                                     Pill(
                                         title = "Bluetooth",
-                                        sub = if (state.btOn) "Đang bật" else "Chạm để mở",
+                                        sub = when {
+                                            busyKeys["qs_bt"] == true -> "Đang xử lý…"
+                                            state.btOn -> "Đang bật"
+                                            !shizukuReady -> "Mở bảng (cần Shizuku)"
+                                            else -> "Đã tắt"
+                                        },
                                         icon = Icons.Default.Bluetooth,
                                         on = state.btOn,
+                                        busy = busyKeys["qs_bt"] == true,
                                         modifier = Modifier.weight(1f)
                                     ) { handleTileClick("qs_bt") }
+                                }
+                                if (!shizukuReady) {
+                                    Text(
+                                        text = when (shizukuStatus) {
+                                            ShizukuStatus.NOT_INSTALLED -> "Cài Shizuku để bật/tắt Wi-Fi, Bluetooth, Dữ liệu ngay tại đây"
+                                            ShizukuStatus.NOT_RUNNING -> "Mở ứng dụng Shizuku để bật/tắt trực tiếp Wi-Fi, Bluetooth, Dữ liệu"
+                                            ShizukuStatus.PERMISSION_REQUIRED -> "Cấp quyền Shizuku trong Cài đặt để bật/tắt trực tiếp"
+                                            ShizukuStatus.READY -> ""
+                                        },
+                                        color = Color(0x99CBD5E1),
+                                        fontSize = 8.5.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 4.dp)
+                                    )
                                 }
 
                                 // Chế độ chuông thật: Âm thanh / Rung / Im lặng
@@ -657,7 +809,7 @@ fun QuickPanel(
                                         rowKeys.forEach { key ->
                                             val icon = AllQuickTiles.firstOrNull { it.key == key }?.icon ?: Icons.Default.Widgets
                                             val (isOn, label) = tileVisualState(key)
-                                            Tile(label, icon, isOn, Modifier.weight(1f)) {
+                                            Tile(label, icon, isOn, busyKeys[key] == true, Modifier.weight(1f)) {
                                                 handleTileClick(key)
                                             }
                                         }
@@ -722,16 +874,20 @@ fun QuickPanel(
                                             .clip(CircleShape)
                                             .background(if (state.autoBrightness) Lilac else Color(0x28FFFFFF))
                                             .clickable {
-                                                if (ensureWriteSettings()) {
+                                                val nextMode = if (state.autoBrightness) {
+                                                    Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL
+                                                } else {
+                                                    Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC
+                                                }
+                                                if (Settings.System.canWrite(ctx)) {
                                                     runCatching {
-                                                        val mode = if (state.autoBrightness) {
-                                                            Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL
-                                                        } else {
-                                                            Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC
-                                                        }
-                                                        Settings.System.putInt(ctx.contentResolver, Settings.System.SCREEN_BRIGHTNESS_MODE, mode)
+                                                        Settings.System.putInt(ctx.contentResolver, Settings.System.SCREEN_BRIGHTNESS_MODE, nextMode)
                                                         refreshState()
                                                     }.onFailure { Toast.makeText(ctx, "Không đổi được chế độ độ sáng", Toast.LENGTH_SHORT).show() }
+                                                } else if (shizukuReady) {
+                                                    runQuickShell("qs_autobright", "settings put system screen_brightness_mode $nextMode", "Không đổi được độ sáng tự động")
+                                                } else {
+                                                    ensureWriteSettings()
                                                 }
                                             }
                                             .padding(horizontal = 8.dp, vertical = 3.dp),
@@ -748,12 +904,28 @@ fun QuickPanel(
                                 Slider(
                                     value = state.brightness / 255f,
                                     onValueChange = { frac ->
-                                        if (ensureWriteSettings()) {
-                                            val b = (frac * 255f).toInt().coerceIn(5, 255)
+                                        val b = (frac * 255f).toInt().coerceIn(5, 255)
+                                        if (Settings.System.canWrite(ctx)) {
                                             runCatching {
                                                 Settings.System.putInt(ctx.contentResolver, Settings.System.SCREEN_BRIGHTNESS_MODE, Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL)
                                                 Settings.System.putInt(ctx.contentResolver, Settings.System.SCREEN_BRIGHTNESS, b)
                                                 state = state.copy(brightness = b, autoBrightness = false)
+                                            }
+                                        } else if (shizukuReady) {
+                                            state = state.copy(brightness = b, autoBrightness = false)
+                                        }
+                                    },
+                                    onValueChangeFinished = {
+                                        if (!Settings.System.canWrite(ctx)) {
+                                            if (shizukuReady) {
+                                                val b = state.brightness.coerceIn(5, 255)
+                                                runQuickShell(
+                                                    "qs_bright",
+                                                    "settings put system screen_brightness_mode 0 && settings put system screen_brightness $b",
+                                                    "Không thể chỉnh độ sáng"
+                                                )
+                                            } else {
+                                                ensureWriteSettings()
                                             }
                                         }
                                     },
@@ -1103,12 +1275,20 @@ private fun EditTileCell(
 }
 
 @Composable
-private fun Pill(title: String, sub: String?, icon: ImageVector, on: Boolean, modifier: Modifier, onClick: () -> Unit) {
+private fun Pill(
+    title: String,
+    sub: String?,
+    icon: ImageVector,
+    on: Boolean,
+    busy: Boolean = false,
+    modifier: Modifier,
+    onClick: () -> Unit
+) {
     Row(
         modifier.height(49.dp).clip(CircleShape).background(Glass).clickable { onClick() }.padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Circle(icon, on)
+        Circle(icon, on, busy)
         Spacer(Modifier.width(8.dp))
         Column {
             Text(title, color = Color.White, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -1118,9 +1298,16 @@ private fun Pill(title: String, sub: String?, icon: ImageVector, on: Boolean, mo
 }
 
 @Composable
-private fun Tile(label: String, icon: ImageVector, on: Boolean, modifier: Modifier, onClick: () -> Unit) {
+private fun Tile(
+    label: String,
+    icon: ImageVector,
+    on: Boolean,
+    busy: Boolean = false,
+    modifier: Modifier,
+    onClick: () -> Unit
+) {
     Column(modifier.clickable { onClick() }, horizontalAlignment = Alignment.CenterHorizontally) {
-        Circle(icon, on)
+        Circle(icon, on, busy)
         Spacer(Modifier.height(4.dp))
         Text(
             label,
@@ -1136,8 +1323,16 @@ private fun Tile(label: String, icon: ImageVector, on: Boolean, modifier: Modifi
 }
 
 @Composable
-private fun Circle(icon: ImageVector, on: Boolean) {
+private fun Circle(icon: ImageVector, on: Boolean, busy: Boolean = false) {
     Box(Modifier.size(33.dp).clip(CircleShape).background(if (on) Lilac else Color(0x33FFFFFF)), contentAlignment = Alignment.Center) {
-        Icon(icon, null, tint = if (on) Color(0xFF2B2358) else Color.White, modifier = Modifier.size(18.dp))
+        if (busy) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(16.dp),
+                strokeWidth = 2.dp,
+                color = if (on) Color(0xFF2B2358) else Color.White
+            )
+        } else {
+            Icon(icon, null, tint = if (on) Color(0xFF2B2358) else Color.White, modifier = Modifier.size(18.dp))
+        }
     }
 }

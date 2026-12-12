@@ -53,6 +53,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         vm = DexApp.vm(this)
+        ShizukuBridge.refreshStatus(this)
+        OverlayTaskbarService.syncServiceState(this, vm)
 
         enableEdgeToEdge()
         WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -123,6 +125,8 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         vm.isLauncherForeground = true
         vm.isScreenActive = true
+        ShizukuBridge.refreshStatus(this)
+        OverlayTaskbarService.syncServiceState(this, vm)
         if (vm.pendingLockOnResume) {
             vm.pendingLockOnResume = false
             vm.screen = Screen.LOCK
@@ -207,6 +211,7 @@ fun DesktopScreen(
     var taskbarRevealed by remember { mutableStateOf(false) }
     var lastInteractionMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var pendingCustomIconPkg by remember { mutableStateOf<String?>(null) }
+    var iconPickerApp by remember { mutableStateOf<AppInfo?>(null) }
 
     LaunchedEffect(openSettingsSignal) {
         if (openSettingsSignal > 0) {
@@ -234,13 +239,7 @@ fun DesktopScreen(
 
     fun requestCustomIcon(app: AppInfo) {
         if (app.pkg == InstalledApps.SETTINGS_ID) return
-        pendingCustomIconPkg = app.pkg
-        runCatching {
-            customIconPicker.launch(arrayOf("image/*"))
-        }.onFailure {
-            pendingCustomIconPkg = null
-            Toast.makeText(ctx, "Không mở được trình chọn ảnh", Toast.LENGTH_SHORT).show()
-        }
+        iconPickerApp = app
     }
 
     // Hẹn giờ tự khoá màn hình khi không thao tác theo cài đặt `to`
@@ -377,12 +376,17 @@ fun DesktopScreen(
 
     fun open(id: String) = openWithMode(id, null)
 
-    BackHandler(drawer || qp || settings) {
-        if (settings) {
-            settings = false
-            onSystemBarsRehide()
-        } else {
-            closeAll()
+    BackHandler(drawer || qp || settings || iconPickerApp != null) {
+        when {
+            iconPickerApp != null -> {
+                iconPickerApp = null
+                onSystemBarsRehide()
+            }
+            settings -> {
+                settings = false
+                onSystemBarsRehide()
+            }
+            else -> closeAll()
         }
     }
     LaunchedEffect(ghost?.released) { if (ghost?.released == true) drawer = false }
@@ -469,8 +473,20 @@ fun DesktopScreen(
                         drawer = false
                         onSystemBarsRehide()
                     },
-                    onBack = { closeAll(); settings = false },
-                    onHome = { closeAll(); settings = false },
+                    onBack = {
+                        if (iconPickerApp != null) {
+                            iconPickerApp = null
+                            onSystemBarsRehide()
+                        } else if (settings) {
+                            settings = false
+                            onSystemBarsRehide()
+                        } else if (drawer || qp) {
+                            closeAll()
+                        } else {
+                            DexAccessibilityService.performBack(ctx)
+                        }
+                    },
+                    onHome = { closeAll(); settings = false; iconPickerApp = null },
                     onRecents = { DexAccessibilityService.performRecents(ctx) },
                     onOpen = ::open,
                     onOpenWithMode = { pkg, mode -> openWithMode(pkg, mode) },
@@ -541,6 +557,26 @@ fun DesktopScreen(
             )
         }
 
+        iconPickerApp?.let { target ->
+            CustomIconPickerDialog(
+                vm = vm,
+                targetApp = target,
+                onPickGalleryImage = {
+                    pendingCustomIconPkg = target.pkg
+                    runCatching {
+                        customIconPicker.launch(arrayOf("image/*"))
+                    }.onFailure {
+                        pendingCustomIconPkg = null
+                        Toast.makeText(ctx, "Không mở được trình chọn ảnh", Toast.LENGTH_SHORT).show()
+                    }
+                },
+                onDismiss = {
+                    iconPickerApp = null
+                    onSystemBarsRehide()
+                }
+            )
+        }
+
         // Icon đang được kéo ra từ App drawer
         ghost?.takeIf { !it.released }?.let { g ->
             Box(
@@ -557,7 +593,8 @@ fun DesktopScreen(
                 AppIconCell(
                     app = g.app,
                     modifier = Modifier.fillMaxWidth(),
-                    customIconPath = vm.customIcons[g.app.pkg]
+                    customIconPath = vm.customIcons[g.app.pkg],
+                    packIcon = vm.packIcons[g.app.pkg]
                 )
             }
         }

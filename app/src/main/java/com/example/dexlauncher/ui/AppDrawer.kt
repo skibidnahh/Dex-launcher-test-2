@@ -24,6 +24,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -79,6 +80,7 @@ fun AppDrawer(
                     DrawerIcon(
                         app = app,
                         customIconPath = vm.customIcons[app.pkg],
+                        packIcon = vm.packIcons[app.pkg],
                         onOpen = { onOpen(app.pkg) },
                         onGhost = onGhost,
                         onLongTapMenu = { menuAppPkg = app.pkg }
@@ -145,7 +147,7 @@ fun AppDrawer(
                                 )
                                 if (onRequestCustomIcon != null) {
                                     add(
-                                        QuickActionItem("Đổi icon bằng ảnh…", Icons.Default.Image, separatorBefore = true) {
+                                        QuickActionItem("Đổi icon…", Icons.Default.Image, separatorBefore = true) {
                                             menuAppPkg = null
                                             onSystemBarsRehide()
                                             onRequestCustomIcon(app)
@@ -231,6 +233,7 @@ fun AppDrawer(
 private fun DrawerIcon(
     app: AppInfo,
     customIconPath: String?,
+    packIcon: ImageBitmap?,
     onOpen: () -> Unit,
     onGhost: (Ghost?) -> Unit,
     onLongTapMenu: () -> Unit
@@ -274,7 +277,7 @@ private fun DrawerIcon(
             },
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        AppTile(app, 36.dp, customIconPath = customIconPath)
+        AppTile(app, 36.dp, customIconPath = customIconPath, packIcon = packIcon)
         Spacer(Modifier.height(4.dp))
         Text(app.label, color = Color.White, fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }

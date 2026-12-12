@@ -16,4 +16,5 @@
     <string name="app_info">Thông tin ứng dụng</string>
     <string name="accessibility_service_label">Thanh tác vụ DeX toàn hệ thống</string>
     <string name="accessibility_service_desc">Hiển thị Taskbar, ngăn ứng dụng, Quick Panel trên các ứng dụng khác và hỗ trợ 3 nút điều hướng (Đa nhiệm, Trang chủ, Quay lại).</string>
+    <string name="overlay_channel_name">Thanh tác vụ nổi DeX</string>
 </resources>

@@ -1,9 +1,11 @@
 package com.example.dexlauncher.ui
 
+import android.Manifest
 import android.app.AppOpsManager
 import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
@@ -13,6 +15,7 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -25,6 +28,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
@@ -41,10 +45,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.dexlauncher.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private val CardBg = Color(0xFF141923)
 private val Blue = Color(0xFF7BA3F7)
@@ -66,6 +74,7 @@ fun SettingsWindow(
     val ctx = LocalContext.current
     var page by remember { mutableStateOf(initialPage) }
     LaunchedEffect(initialPage) { page = initialPage }
+    var iconPackReturnPage by remember { mutableStateOf("main") }
     var maximized by remember { mutableStateOf(false) }
 
     val pageTitle = when (page) {
@@ -73,7 +82,9 @@ fun SettingsWindow(
         "freeform" -> "Cửa sổ nổi & Màn hình"
         "wallpaper" -> "Hình nền Desktop & Màn hình khóa"
         "taskbar" -> "Thanh tác vụ (Taskbar)"
+        "excluded_apps" -> "Ứng dụng ẩn Taskbar nổi"
         "desktop" -> "Màn hình chính & Biểu tượng"
+        "icon_packs" -> "Gói icon (Icon Pack)"
         "widgets" -> "Quản lý widget Desktop"
         "custom_icons" -> "Biểu tượng tuỳ chỉnh"
         "lock" -> "Màn hình chờ & Đồng hồ"
@@ -87,11 +98,17 @@ fun SettingsWindow(
         else -> "Thời gian tự khoá khi không thao tác"
     }
 
-    BackHandler(page != "main") {
+    fun navigateBackPage() {
         page = when (page) {
             "widgets", "custom_icons", "hidden" -> "desktop"
+            "excluded_apps" -> "taskbar"
+            "icon_packs" -> iconPackReturnPage
             else -> "main"
         }
+    }
+
+    BackHandler(page != "main") {
+        navigateBackPage()
     }
 
     val widthMod = if (maximized) {
@@ -117,12 +134,7 @@ fun SettingsWindow(
                     Icons.AutoMirrored.Filled.ArrowBack,
                     contentDescription = "Quay lại",
                     tint = Color(0xFFB5C9FF),
-                    modifier = Modifier.size(20.dp).clickable {
-                        page = when (page) {
-                            "widgets", "custom_icons", "hidden" -> "desktop"
-                            else -> "main"
-                        }
-                    }
+                    modifier = Modifier.size(20.dp).clickable { navigateBackPage() }
                 )
                 Spacer(Modifier.width(10.dp))
             }
@@ -184,8 +196,17 @@ fun SettingsWindow(
                         ToggleRow(vm, "App icon badges", "badge", "Chưa hỗ trợ trên Android thường", enabled = false, last = true)
                     }
                     SCard {
-                        SRow("Taskbar", "Quản lý app ghim, app gần đây, tự ẩn & khóa thanh", { page = "taskbar" })
+                        val activePack = vm.str("icon_pack_pkg")
+                        SRow("Taskbar", "Taskbar nổi trên mọi app, app ghim, tự ẩn & ngoại lệ", { page = "taskbar" })
                         SRow("Màn hình chính & Biểu tượng", "Cỡ icon (24–128dp), cỡ chữ, widget & icon tuỳ chỉnh", { page = "desktop" })
+                        SRow(
+                            "Gói icon (Icon Pack)",
+                            if (activePack.isBlank()) "Đang dùng icon mặc định hệ thống" else "Đang áp dụng: $activePack",
+                            {
+                                iconPackReturnPage = "main"
+                                page = "icon_packs"
+                            }
+                        )
                         SRow("Màn hình chờ & Đồng hồ", "Chỉnh đồng hồ 4 góc, custom font & gợi ý mở khoá", { page = "lock" }, last = true)
                     }
                     SCard {
@@ -193,7 +214,7 @@ fun SettingsWindow(
                         SRow("Mouse and trackpad", "Chưa hỗ trợ trên Android thường", onClick = { page = "mouse" }, last = true)
                     }
                     SCard {
-                        SRow("Bật / Cấp quyền hệ thống", "Trợ năng (Taskbar toàn hệ thống), DND, Overlay, Usage Access, Pin", { page = "permissions" })
+                        SRow("Bật / Cấp quyền hệ thống", "Shizuku, Trợ năng (3 trạng thái), Overlay, Thông báo, DND, Usage Access", { page = "permissions" })
                         ToggleRow(
                             vm,
                             "Set default audio output",
@@ -221,9 +242,12 @@ fun SettingsWindow(
 
                 "wallpaper" -> WallpaperSettingsPage(vm, ctx, onSystemBarsRehide)
 
-                "taskbar" -> TaskbarSettingsPage(vm)
+                "taskbar" -> TaskbarSettingsPage(vm, ctx, onOpenExcluded = { page = "excluded_apps" })
+
+                "excluded_apps" -> ExcludedOverlayAppsPage(vm)
 
                 "desktop" -> {
+                    val activePack = vm.str("icon_pack_pkg")
                     SCard {
                         SliderRow(
                             vm = vm,
@@ -244,8 +268,16 @@ fun SettingsWindow(
                             { page = "widgets" }
                         )
                         SRow(
+                            "Gói icon (Icon Pack)",
+                            if (activePack.isBlank()) "Mặc định hệ thống (nhấn để chọn gói Icon Pack)" else "Đang dùng: $activePack",
+                            {
+                                iconPackReturnPage = "desktop"
+                                page = "icon_packs"
+                            }
+                        )
+                        SRow(
                             "Biểu tượng tuỳ chỉnh (${vm.customIcons.size})",
-                            "Thay ảnh icon cho từng ứng dụng hoặc khôi phục mặc định",
+                            "Đổi icon từng ứng dụng từ Gói icon, Ứng dụng khác hoặc Ảnh",
                             { page = "custom_icons" }
                         )
                         SRow(
@@ -264,6 +296,8 @@ fun SettingsWindow(
                         )
                     }
                 }
+
+                "icon_packs" -> IconPacksPage(vm, ctx)
 
                 "widgets" -> WidgetManagerPage(vm, ctx)
 
@@ -470,6 +504,72 @@ private fun SmallStepChip(label: String, onClick: () -> Unit) {
 }
 
 @Composable
+private fun IconPacksPage(vm: DexViewModel, ctx: Context) {
+    var reloadTick by remember { mutableIntStateOf(0) }
+    val packs by produceState<List<IconPackInfo>>(emptyList(), reloadTick) {
+        value = withContext(Dispatchers.IO) { IconPackHelper.findIconPacks(ctx) }
+    }
+    val selected = vm.str("icon_pack_pkg")
+
+    SCard {
+        SRow(
+            title = "Mặc định hệ thống (Không dùng Icon Pack)",
+            sub = "Hiển thị biểu tượng gốc của từng ứng dụng (vẫn giữ icon tuỳ chỉnh riêng nếu có)",
+            onClick = {
+                vm.setIconPack("")
+                Toast.makeText(ctx, "Đã chuyển về icon gốc hệ thống", Toast.LENGTH_SHORT).show()
+            },
+            last = packs.isEmpty()
+        ) {
+            if (selected.isBlank()) Icon(Icons.Default.Check, null, tint = Blue, modifier = Modifier.size(18.dp))
+        }
+        packs.forEachIndexed { idx, pack ->
+            val isSel = selected == pack.pkg
+            SRow(
+                title = pack.label,
+                sub = pack.pkg,
+                onClick = {
+                    vm.setIconPack(pack.pkg)
+                    Toast.makeText(ctx, "Đang áp dụng gói ${pack.label}…", Toast.LENGTH_SHORT).show()
+                },
+                last = idx == packs.lastIndex
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    pack.icon?.let { bmp ->
+                        Image(bmp, pack.label, Modifier.size(28.dp).clip(RoundedCornerShape(6.dp)))
+                    }
+                    if (isSel) Icon(Icons.Default.Check, null, tint = Blue, modifier = Modifier.size(18.dp))
+                }
+            }
+        }
+    }
+
+    if (packs.isEmpty()) {
+        SCard {
+            SRow(
+                title = "Chưa tìm thấy gói Icon Pack nào",
+                sub = "Cài đặt các gói Icon Pack hỗ trợ Nova / ADW / Apex Launcher từ cửa hàng để chọn và áp dụng toàn hệ thống.",
+                last = true
+            )
+        }
+    }
+
+    SCard {
+        SRow(
+            title = "Xoá bộ nhớ đệm Icon Pack & Tải lại",
+            sub = "Làm mới cache icon đã render trên ổ đĩa (filesDir/pack_cache)",
+            onClick = {
+                IconPackHelper.clearDiskCache(ctx)
+                reloadTick++
+                vm.reloadIconPackAsync()
+                Toast.makeText(ctx, "Đã làm mới bộ nhớ đệm Icon Pack", Toast.LENGTH_SHORT).show()
+            },
+            last = true
+        )
+    }
+}
+
+@Composable
 private fun CustomIconsPage(
     vm: DexViewModel,
     ctx: Context,
@@ -483,7 +583,7 @@ private fun CustomIconsPage(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Text("Đang dùng icon ảnh (${customizedApps.size})", color = Blue, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                Text("Đang dùng icon tuỳ chỉnh (${customizedApps.size})", color = Blue, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                 Text(
                     "Khôi phục tất cả",
                     color = RedDanger,
@@ -503,13 +603,13 @@ private fun CustomIconsPage(
                         .padding(horizontal = 18.dp, vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    AppTile(app, 32.dp, customIconPath = path)
+                    AppTile(app, 32.dp, customIconPath = path, packIcon = vm.packIcons[app.pkg])
                     Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f)) {
                         Text(app.label, color = Color.White, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(app.pkg, color = SubBlue, fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(vm.customIconSources[app.pkg] ?: app.pkg, color = SubBlue, fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    SmallStepChip("Đổi ảnh") { onRequestCustomIcon(app) }
+                    SmallStepChip("Đổi icon") { onRequestCustomIcon(app) }
                     Spacer(Modifier.width(6.dp))
                     Box(
                         Modifier
@@ -529,7 +629,7 @@ private fun CustomIconsPage(
     val allApps = remember(vm.apps.toList()) { vm.apps.filter { it.pkg != InstalledApps.SETTINGS_ID } }
     SCard {
         Text(
-            "Chọn ứng dụng để đổi icon từ ảnh",
+            "Chọn ứng dụng để đổi icon (Gói icon / App khác / Ảnh)",
             color = Blue,
             fontSize = 11.sp,
             fontWeight = FontWeight.SemiBold,
@@ -544,11 +644,16 @@ private fun CustomIconsPage(
                     .padding(horizontal = 18.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                AppTile(app, 28.dp, customIconPath = vm.customIcons[app.pkg])
+                AppTile(app, 28.dp, customIconPath = vm.customIcons[app.pkg], packIcon = vm.packIcons[app.pkg])
                 Spacer(Modifier.width(10.dp))
-                Text(app.label, color = Color.White, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                Column(Modifier.weight(1f)) {
+                    Text(app.label, color = Color.White, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    vm.customIconSources[app.pkg]?.let { src ->
+                        Text(src, color = SubBlue, fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
                 Text(
-                    if (vm.customIcons.containsKey(app.pkg)) "Đổi ảnh" else "Chọn ảnh",
+                    if (vm.customIcons.containsKey(app.pkg)) "Đổi icon" else "Chọn icon…",
                     color = Blue,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Medium
@@ -748,12 +853,97 @@ private fun WallpaperSettingsPage(vm: DexViewModel, ctx: Context, onSystemBarsRe
 }
 
 @Composable
-private fun TaskbarSettingsPage(vm: DexViewModel) {
+private fun TaskbarSettingsPage(vm: DexViewModel, ctx: Context, onOpenExcluded: () -> Unit) {
+    val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (!granted) {
+            Toast.makeText(ctx, "Nên cấp quyền Thông báo để giữ Taskbar nổi chạy ổn định", Toast.LENGTH_SHORT).show()
+        }
+    }
+    val overlayEnabled = vm.flag("overlay_taskbar_enabled")
+    val autoSec = vm.int("overlay_autohide_sec").coerceAtLeast(0)
+
+    SCard {
+        SRow(
+            title = "Taskbar trên mọi ứng dụng (Overlay)",
+            sub = "Hoạt động với Trợ năng (Tầng 1) hoặc Dịch vụ nền + Overlay (Tầng 2, không cần Trợ năng)",
+            onClick = {
+                val next = !overlayEnabled
+                vm.setFlag("overlay_taskbar_enabled", next)
+                if (next) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                        ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                    ) {
+                        runCatching { notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
+                    }
+                    if (!Settings.canDrawOverlays(ctx) && DexAccessibilityService.instance == null) {
+                        Toast.makeText(ctx, "Hãy cấp quyền Hiển thị trên ứng dụng khác (Overlay)", Toast.LENGTH_LONG).show()
+                        runCatching {
+                            ctx.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${ctx.packageName}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        }
+                    }
+                }
+            }
+        ) {
+            DexToggle(
+                checked = overlayEnabled,
+                onChange = { next ->
+                    vm.setFlag("overlay_taskbar_enabled", next)
+                    if (next) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                            ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                        ) {
+                            runCatching { notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
+                        }
+                        if (!Settings.canDrawOverlays(ctx) && DexAccessibilityService.instance == null) {
+                            Toast.makeText(ctx, "Hãy cấp quyền Hiển thị trên ứng dụng khác (Overlay)", Toast.LENGTH_LONG).show()
+                            runCatching {
+                                ctx.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${ctx.packageName}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                            }
+                        }
+                    }
+                }
+            )
+        }
+
+        Column(Modifier.padding(horizontal = 18.dp, vertical = 11.dp)) {
+            Text("Tự ẩn Taskbar nổi khi không sử dụng", color = Color.White, fontSize = 12.sp)
+            Text(
+                if (autoSec == 0) "Đang tắt (dùng nút ⌄ hoặc vuốt xuống để thu gọn thủ công)"
+                else "Thu gọn thành thanh nắm mỏng sau $autoSec giây không chạm",
+                color = SubBlue,
+                fontSize = 9.sp
+            )
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(0 to "Tắt", 3 to "3s", 5 to "5s", 10 to "10s", 15 to "15s").forEach { (sec, label) ->
+                    val active = autoSec == sec
+                    Box(
+                        Modifier
+                            .clip(CircleShape)
+                            .background(if (active) Blue else Color(0xFF222A3A))
+                            .clickable { vm.setInt("overlay_autohide_sec", sec) }
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                    ) {
+                        Text(label, color = if (active) Color(0xFF0B1120) else Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
+        HorizontalDivider(color = Color(0xFF2A303C))
+
+        SRow(
+            title = "Không hiện Taskbar trong các app này (${vm.excludedOverlayApps.size})",
+            sub = "Ẩn hoàn toàn Taskbar nổi khi mở game, video hoặc app toàn màn hình đã chọn",
+            onClick = onOpenExcluded,
+            last = true
+        )
+    }
+
     SCard {
         ToggleRow(vm, "Hiện nút Ngăn kéo ứng dụng", "drawerBtn")
         ToggleRow(vm, "Hiện ứng dụng đã ghim", "pinned")
         ToggleRow(vm, "Hiện ứng dụng mở gần đây", "recents", "Cần cấp quyền Usage Access để đọc ứng dụng mở gần đây")
-        ToggleRow(vm, "Tự động ẩn Taskbar (Auto-hide)", "autohide")
+        ToggleRow(vm, "Tự động ẩn Taskbar trên Desktop (Auto-hide)", "autohide")
         ToggleRow(vm, "Khóa thanh Taskbar (Không giữ mở menu)", "lockbar", last = true)
     }
 
@@ -771,15 +961,49 @@ private fun TaskbarSettingsPage(vm: DexViewModel) {
             SRow("Chưa có ứng dụng nào được ghim", "Nhấn giữ icon trong App Drawer để ghim vào Taskbar", last = true)
         } else {
             pinnedApps.forEachIndexed { idx, app ->
-                SRow(
-                    title = app.label,
-                    sub = app.pkg,
-                    onClick = { vm.unpinFromTaskbar(app.pkg) },
-                    last = idx == pinnedApps.lastIndex
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clickable { vm.unpinFromTaskbar(app.pkg) }
+                        .padding(horizontal = 18.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
+                    AppTile(app, 26.dp, customIconPath = vm.customIcons[app.pkg], packIcon = vm.packIcons[app.pkg])
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(app.label, color = Color.White, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(app.pkg, color = SubBlue, fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                     Text("Gỡ", color = RedDanger, fontSize = 11.sp, fontWeight = FontWeight.Medium)
                 }
+                if (idx != pinnedApps.lastIndex) HorizontalDivider(color = Color(0xFF2A303C))
             }
+        }
+    }
+}
+
+@Composable
+private fun ExcludedOverlayAppsPage(vm: DexViewModel) {
+    val allApps = remember(vm.apps.toList()) { vm.apps.filter { it.pkg != InstalledApps.SETTINGS_ID } }
+    SCard {
+        allApps.forEachIndexed { idx, app ->
+            val excluded = vm.isAppExcludedFromOverlay(app.pkg)
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clickable { vm.toggleExcludedOverlayApp(app.pkg) }
+                    .padding(horizontal = 18.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                AppTile(app, 28.dp, customIconPath = vm.customIcons[app.pkg], packIcon = vm.packIcons[app.pkg])
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(app.label, color = Color.White, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(if (excluded) "Đang chặn Taskbar nổi" else "Cho phép Taskbar nổi", color = if (excluded) AmberWarn else SubBlue, fontSize = 9.sp)
+                }
+                DexToggle(checked = excluded, onChange = { vm.toggleExcludedOverlayApp(app.pkg) })
+            }
+            if (idx != allApps.lastIndex) HorizontalDivider(color = Color(0xFF2A303C))
         }
     }
 }
@@ -805,39 +1029,184 @@ private fun HiddenAppsPage(vm: DexViewModel) {
 @Composable
 private fun PermissionsSettingsPage(ctx: Context) {
     var refreshTick by remember { mutableIntStateOf(0) }
+    var autoEnablingAcc by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
+
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) refreshTick++
+            if (event == Lifecycle.Event.ON_RESUME) {
+                ShizukuBridge.refreshStatus(ctx)
+                refreshTick++
+            }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
+    val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        refreshTick++
+    }
+
     val nm = remember { ctx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager }
-    val hasAccessibility = remember(refreshTick) { DexAccessibilityService.isEnabled(ctx) }
+    val accConnected = DexAccessibilityService.isConnected
+    val accStatus = remember(refreshTick, accConnected) { DexAccessibilityService.getStatus(ctx) }
+    val shizukuStatus = ShizukuBridge.status
+
     val hasDndPolicy = remember(refreshTick) { nm?.isNotificationPolicyAccessGranted == true }
     val hasOverlay = remember(refreshTick) { Settings.canDrawOverlays(ctx) }
     val hasUsageStats = remember(refreshTick) { checkUsageStats(ctx) }
     val hasWriteSettings = remember(refreshTick) { Settings.System.canWrite(ctx) }
+    val hasNotifications = remember(refreshTick) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        } else true
+    }
     val hasBatteryOptIgnored = remember(refreshTick) {
         val pm = ctx.getSystemService(Context.POWER_SERVICE) as? PowerManager
         pm?.isIgnoringBatteryOptimizations(ctx.packageName) == true
     }
 
+    // Khối Shizuku & Tự bật Trợ năng
     SCard {
+        val (shizukuSub, shizukuBadge, shizukuColor) = when (shizukuStatus) {
+            ShizukuStatus.READY -> Triple(
+                "Đã kết nối — Quick Panel điều khiển trực tiếp Wi-Fi, Bluetooth, Dữ liệu di động, Vị trí, NFC, Chế độ tối",
+                "Sẵn sàng",
+                GreenOk
+            )
+            ShizukuStatus.PERMISSION_REQUIRED -> Triple(
+                "Dịch vụ Shizuku đang chạy nhưng chưa cấp quyền cho DeX Launcher",
+                "Cấp quyền",
+                AmberWarn
+            )
+            ShizukuStatus.NOT_RUNNING -> Triple(
+                "Đã cài Shizuku nhưng dịch vụ chưa khởi động — nhấn để mở app Shizuku",
+                "Chưa chạy",
+                AmberWarn
+            )
+            ShizukuStatus.NOT_INSTALLED -> Triple(
+                "Chưa cài Shizuku trên máy (tùy chọn nâng cao để bật/tắt Wi-Fi/BT/Data trực tiếp tại chỗ)",
+                "Chưa cài",
+                RedDanger
+            )
+        }
+
+        SRow(
+            title = "Shizuku (Điều khiển nhanh hệ thống & Tự bật Trợ năng)",
+            sub = shizukuSub,
+            onClick = { ShizukuBridge.requestPermission(ctx) },
+            last = shizukuStatus != ShizukuStatus.READY
+        ) {
+            Box(
+                Modifier
+                    .clip(CircleShape)
+                    .background(shizukuColor.copy(alpha = 0.18f))
+                    .border(1.dp, shizukuColor, CircleShape)
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+            ) {
+                Text(shizukuBadge, color = shizukuColor, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+
+        if (shizukuStatus == ShizukuStatus.READY) {
+            SRow(
+                title = "Tự bật Dịch vụ Trợ năng (qua Shizuku)",
+                sub = "Cấp WRITE_SECURE_SETTINGS & kích hoạt ngay DexAccessibilityService (hữu ích khi nút Trợ năng bị chặn trên APK ngoài)",
+                onClick = {
+                    if (!autoEnablingAcc) {
+                        scope.launch {
+                            autoEnablingAcc = true
+                            val (ok, msg) = ShizukuBridge.autoEnableAccessibility(ctx)
+                            autoEnablingAcc = false
+                            refreshTick++
+                            Toast.makeText(ctx, if (ok) msg else "Lỗi: $msg", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                },
+                last = true
+            ) {
+                if (autoEnablingAcc) {
+                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Blue)
+                } else {
+                    Box(
+                        Modifier
+                            .clip(CircleShape)
+                            .background(Blue.copy(alpha = 0.2f))
+                            .border(1.dp, Blue, CircleShape)
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Text("Tự bật", color = Blue, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
+    }
+
+    SCard {
+        val (accSub, accBadge, accColor) = when (accStatus) {
+            AccessibilityStatus.CONNECTED -> Triple(
+                "Đã kết nối — Taskbar Tầng 1 và nút Đa nhiệm / Quay lại đang hoạt động",
+                "Đã bật",
+                GreenOk
+            )
+            AccessibilityStatus.ENABLED_NOT_CONNECTED -> Triple(
+                "Đã bật trong Cài đặt nhưng hệ thống chưa kết nối — hãy TẮT rồi BẬT LẠI Dịch vụ Trợ năng",
+                "Chưa kết nối",
+                AmberWarn
+            )
+            AccessibilityStatus.DISABLED -> Triple(
+                "Chưa bật — Trên Android 13+ nếu bị xám, mở Thông tin ứng dụng → ⋮ góc trên → Cho phép cài đặt bị hạn chế",
+                "Cấp quyền",
+                AmberWarn
+            )
+        }
+        SRow(
+            title = "Dịch vụ Trợ năng (Taskbar Tầng 1 & nút Quay lại / Đa nhiệm)",
+            sub = accSub,
+            onClick = { DexAccessibilityService.openAccessibilitySettings(ctx) }
+        ) {
+            Box(
+                Modifier
+                    .clip(CircleShape)
+                    .background(accColor.copy(alpha = 0.18f))
+                    .border(1.dp, accColor, CircleShape)
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+            ) {
+                Text(accBadge, color = accColor, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+
         PermRow(
-            title = "Dịch vụ Trợ năng (Taskbar toàn hệ thống & nút Quay lại / Đa nhiệm)",
-            subOverride = if (hasAccessibility) {
-                "Đã bật — Taskbar đang nổi xuyên suốt các app khác"
-            } else {
-                "Chưa bật — Trên Android 13+ nếu bị xám, hãy mở Thông tin ứng dụng → ⋮ góc trên → Cho phép cài đặt bị hạn chế"
-            },
-            granted = hasAccessibility,
+            title = "Hiển thị trên ứng dụng khác (Overlay — Taskbar Tầng 2)",
+            granted = hasOverlay,
+            subOverride = if (hasOverlay) "Đã bật — hiển thị Taskbar nổi trên mọi app kể cả khi tắt Trợ năng" else "Chưa cấp — cần để bật Taskbar nổi Tầng 2",
             onAction = {
-                runCatching { ctx.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                runCatching {
+                    ctx.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${ctx.packageName}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                }
             }
         )
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            PermRow(
+                title = "Quyền Thông báo (Giữ Taskbar nổi chạy nền ổn định)",
+                granted = hasNotifications,
+                onAction = {
+                    runCatching { notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
+                }
+            )
+        }
+
+        PermRow(
+            title = "Truy cập dữ liệu sử dụng (Usage Access)",
+            granted = hasUsageStats,
+            subOverride = if (hasUsageStats) "Đã cấp — đọc app gần đây & phát hiện app foreground cho Taskbar Tầng 2" else "Chưa cấp — cần cho App gần đây & Taskbar Tầng 2",
+            onAction = {
+                runCatching { ctx.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+            }
+        )
+
         PermRow(
             title = "Quyền Không làm phiền (DND & Chế độ Im lặng)",
             granted = hasDndPolicy,
@@ -851,22 +1220,6 @@ private fun PermissionsSettingsPage(ctx: Context) {
             onAction = {
                 runCatching {
                     ctx.startActivity(Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:${ctx.packageName}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                }
-            }
-        )
-        PermRow(
-            title = "Truy cập dữ liệu sử dụng (Usage Access)",
-            granted = hasUsageStats,
-            onAction = {
-                runCatching { ctx.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
-            }
-        )
-        PermRow(
-            title = "Hiển thị trên ứng dụng khác (Overlay)",
-            granted = hasOverlay,
-            onAction = {
-                runCatching {
-                    ctx.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${ctx.packageName}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 }
             }
         )

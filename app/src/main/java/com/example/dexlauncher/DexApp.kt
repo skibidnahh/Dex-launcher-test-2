@@ -55,8 +55,9 @@ class DexApp : Application(), ViewModelStoreOwner {
 
     override fun onCreate() {
         super.onCreate()
-        // Khởi tạo ViewModel sớm để nhận sự kiện màn hình
+        // Khởi tạo ViewModel & Shizuku sớm
         dexViewModel
+        ShizukuBridge.init(this)
 
         val screenFilter = IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_OFF)

@@ -374,7 +374,8 @@ fun DesktopGrid(
                                 iconSize = iconSizeDp * item.scale,
                                 showLabel = showLabels,
                                 labelSize = labelSp,
-                                customIconPath = vm.customIcons[item.id]
+                                customIconPath = vm.customIcons[item.id],
+                                packIcon = vm.packIcons[item.id]
                             )
                         }
                     }
@@ -1090,7 +1091,7 @@ private fun AppPickerOverlay(
                                 .padding(6.dp),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
-                            AppTile(app, 38.dp, customIconPath = vm.customIcons[app.pkg])
+                            AppTile(app, 38.dp, customIconPath = vm.customIcons[app.pkg], packIcon = vm.packIcons[app.pkg])
                             Spacer(Modifier.height(4.dp))
                             Text(
                                 app.label,
@@ -1222,7 +1223,7 @@ private fun buildItemQuickActions(
             vm.setItemScale(item.id, 1f)
         }
     }
-    list += QuickActionItem("Đổi icon bằng ảnh…", Icons.Default.Image, separatorBefore = true) {
+    list += QuickActionItem("Đổi icon…", Icons.Default.Image, separatorBefore = true) {
         onDismiss()
         onRequestCustomIcon(item.id)
     }

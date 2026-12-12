@@ -12,11 +12,14 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -43,9 +46,13 @@ class DexViewModel(app: Application) : AndroidViewModel(app) {
     val items = mutableStateListOf<DeskItem>()
     val pinnedTaskbar = mutableStateListOf<String>()
     val hiddenApps = mutableStateListOf<String>()
+    val excludedOverlayApps = mutableStateListOf<String>()
+    val overlayAppCollapsed = mutableStateMapOf<String, Boolean>()
     val quickTiles = mutableStateListOf<String>()
     val quickSections = mutableStateListOf<String>()
-    val customIcons = mutableStateMapOf<String, String>() // pkg -> đường dẫn PNG 192px
+    val customIcons = mutableStateMapOf<String, String>()       // pkg -> PNG path 192px
+    val customIconSources = mutableStateMapOf<String, String>() // pkg -> mô tả nguồn (pack:.../app:.../image:...)
+    val packIcons = mutableStateMapOf<String, ImageBitmap>()    // pkg -> icon đã render từ Icon Pack toàn cục
     val flags = mutableStateMapOf<String, Boolean>()
     val ints = mutableStateMapOf<String, Int>()
     val strs = mutableStateMapOf<String, String>()
@@ -57,13 +64,16 @@ class DexViewModel(app: Application) : AndroidViewModel(app) {
     var pendingLockOnResume by mutableStateOf(false)
     var isLauncherForeground by mutableStateOf(false)
     var isScreenActive by mutableStateOf(true)
+    var foregroundPkg by mutableStateOf("")
     var overlayEventSignal by mutableIntStateOf(0)
 
     private var saveJob: Job? = null
+    private var packLoadJob: Job? = null
 
     private val defFlags = mapOf(
         "badge" to true, "audio" to true, "drawerBtn" to true, "pinned" to true, "recents" to true,
-        "autohide" to false, "lockbar" to false, "kbd" to false, "cap" to true, "rep" to true,
+        "autohide" to false, "lockbar" to false, "overlay_taskbar_enabled" to false,
+        "kbd" to false, "cap" to true, "rep" to true,
         "short" to true, "tap" to true, "nat" to false, "swap" to false, "trail" to false,
         "qs_vib" to true, "qs_data" to true, "qs_dark" to true, "qs_rec" to false, "qs_mir" to false,
         "qs_rot" to false,
@@ -76,11 +86,13 @@ class DexViewModel(app: Application) : AndroidViewModel(app) {
         "clock_style" to 0, "clock_wt" to 500, "clock_col" to 0,
         "clock_scale" to 100, "clock_ox" to 500, "clock_oy" to 220,
         "target_display" to 0, "icon_size" to 42, "desk_label_sp" to 11,
+        "overlay_autohide_sec" to 0,
         "wallpaper_preset" to 0, "lock_wallpaper_preset" to 0
     )
     private val defStrs = mapOf(
         "res" to "FHD",
         "to" to "Never",
+        "icon_pack_pkg" to "",
         "clock_font_path" to "",
         "desk_wp_uri" to "",
         "desk_wp_type" to "preset",
@@ -88,13 +100,14 @@ class DexViewModel(app: Application) : AndroidViewModel(app) {
         "lock_wp_type" to "preset"
     )
     private val defQuickTiles = listOf(
-        "qs_flash", "qs_rot", "qs_dnd", "qs_vib", "qs_saver", "qs_lock", "qs_freeform", "qs_settings"
+        "qs_flash", "qs_rot", "qs_dnd", "qs_vib", "qs_overlay", "qs_saver", "qs_lock", "qs_settings"
     )
     private val defQuickSections = listOf("wifi_bt", "tiles", "sliders", "media")
 
     init {
         reloadAppList()
         load()
+        reloadIconPackAsync()
     }
 
     private fun reloadAppList() {
@@ -112,15 +125,30 @@ class DexViewModel(app: Application) : AndroidViewModel(app) {
             if (items.removeAll { it.type == ItemType.APP && it.id == removedPackage }) changed = true
             if (pinnedTaskbar.removeAll { it == removedPackage }) changed = true
             if (hiddenApps.removeAll { it == removedPackage }) changed = true
+            if (excludedOverlayApps.removeAll { it == removedPackage }) changed = true
+            overlayAppCollapsed.remove(removedPackage)?.let { changed = true }
+            customIconSources.remove(removedPackage)?.let { changed = true }
             customIcons.remove(removedPackage)?.let { path ->
                 CustomIconHelper.deleteIconFile(path)
+                changed = true
+            }
+            packIcons.remove(removedPackage)
+            if (str("icon_pack_pkg") == removedPackage) {
+                strs["icon_pack_pkg"] = ""
+                packIcons.clear()
                 changed = true
             }
         } else {
             if (items.removeAll { it.type == ItemType.APP && !appMap.containsKey(it.id) }) changed = true
             if (pinnedTaskbar.removeAll { !appMap.containsKey(it) }) changed = true
+            if (excludedOverlayApps.removeAll { !appMap.containsKey(it) }) changed = true
+            val staleCustom = customIcons.keys.filter { !appMap.containsKey(it) }
+            for (pkg in staleCustom) {
+                customIcons.remove(pkg)?.let { CustomIconHelper.deleteIconFile(it) }
+                customIconSources.remove(pkg)
+                changed = true
+            }
         }
-        // Dọn widget của app đã gỡ
         val deadWidgets = items.filter { it.id.startsWith("aw:") }.filter { item ->
             val awId = item.id.removePrefix("aw:").toIntOrNull()
             awId == null || runCatching { appWidgetManager.getAppWidgetInfo(awId) }.getOrNull() == null
@@ -135,28 +163,136 @@ class DexViewModel(app: Application) : AndroidViewModel(app) {
             changed = true
         }
         if (changed) scheduleSave()
+        reloadIconPackAsync()
+    }
+
+    // ---- Icon Pack toàn cục ------------------------------------------------
+    fun setIconPack(packPkg: String) {
+        strs["icon_pack_pkg"] = packPkg
+        scheduleSave()
+        reloadIconPackAsync()
+    }
+
+    fun reloadIconPackAsync() {
+        packLoadJob?.cancel()
+        val packPkg = str("icon_pack_pkg")
+        if (packPkg.isBlank()) {
+            packIcons.clear()
+            return
+        }
+        val appSnapshot = apps.filter { it.pkg != InstalledApps.SETTINGS_ID }.toList()
+        val ctx = getApplication<Application>()
+        packLoadJob = viewModelScope.launch(Dispatchers.IO) {
+            val pm = ctx.packageManager
+            val resolved = HashMap<String, ImageBitmap>(appSnapshot.size)
+            for (a in appSnapshot) {
+                val comp = a.launch?.component ?: pm.getLaunchIntentForPackage(a.pkg)?.component
+                val bmp = IconPackHelper.resolvePackAppIcon(ctx, packPkg, a.pkg, comp) {
+                    runCatching { pm.getApplicationIcon(a.pkg) }.getOrNull()
+                }
+                if (bmp != null) resolved[a.pkg] = bmp
+            }
+            withContext(Dispatchers.Main) {
+                packIcons.clear()
+                packIcons.putAll(resolved)
+            }
+        }
+    }
+
+    // ---- Custom Icons (3 nguồn) --------------------------------------------
+    fun setCustomIconFromUri(pkg: String, uri: Uri): Boolean {
+        val path = CustomIconHelper.saveCustomIconFromUri(getApplication(), pkg, uri) ?: return false
+        customIcons[pkg] = path
+        customIconSources[pkg] = "Ảnh từ thư viện"
+        scheduleSave()
+        return true
+    }
+
+    fun setCustomIconFromPack(targetPkg: String, packPkg: String, drawableName: String): Boolean {
+        val path = CustomIconHelper.saveCustomIconFromPack(getApplication(), targetPkg, packPkg, drawableName)
+            ?: return false
+        customIcons[targetPkg] = path
+        customIconSources[targetPkg] = "Gói icon: $drawableName"
+        scheduleSave()
+        return true
+    }
+
+    fun setCustomIconFromApp(targetPkg: String, sourceAppPkg: String): Boolean {
+        val path = CustomIconHelper.saveCustomIconFromApp(getApplication(), targetPkg, sourceAppPkg)
+            ?: return false
+        val srcLabel = app(sourceAppPkg)?.label ?: sourceAppPkg
+        customIcons[targetPkg] = path
+        customIconSources[targetPkg] = "Từ ứng dụng: $srcLabel"
+        scheduleSave()
+        return true
+    }
+
+    fun clearCustomIcon(pkg: String) {
+        customIcons.remove(pkg)?.let { CustomIconHelper.deleteIconFile(it) }
+        customIconSources.remove(pkg)
+        scheduleSave()
+    }
+
+    fun clearAllCustomIcons() {
+        customIcons.values.toList().forEach { CustomIconHelper.deleteIconFile(it) }
+        customIcons.clear()
+        customIconSources.clear()
+        scheduleSave()
+    }
+
+    // ---- Overlay Taskbar trạng thái theo từng app --------------------------
+    fun isOverlayCollapsedFor(pkg: String): Boolean = overlayAppCollapsed[pkg] ?: false
+
+    fun setOverlayCollapsedFor(pkg: String, collapsed: Boolean) {
+        if (pkg.isBlank()) return
+        overlayAppCollapsed[pkg] = collapsed
+        scheduleSave()
+        overlayEventSignal++
+    }
+
+    fun isAppExcludedFromOverlay(pkg: String): Boolean = excludedOverlayApps.contains(pkg)
+
+    fun toggleExcludedOverlayApp(pkg: String) {
+        if (excludedOverlayApps.contains(pkg)) {
+            excludedOverlayApps.remove(pkg)
+        } else {
+            excludedOverlayApps.add(pkg)
+        }
+        scheduleSave()
+        overlayEventSignal++
     }
 
     // ---- API dùng trong UI -------------------------------------------------
     fun flag(k: String) = flags[k] ?: false
-    fun toggle(k: String) { flags[k] = !flag(k); scheduleSave() }
+    fun toggle(k: String) {
+        setFlag(k, !flag(k))
+    }
     fun setFlag(k: String, v: Boolean) {
         flags[k] = v
         scheduleSave()
         overlayEventSignal++
+        if (k == "overlay_taskbar_enabled" || k == "autohide") {
+            OverlayTaskbarService.syncServiceState(getApplication(), this)
+        }
     }
     fun int(k: String) = ints[k] ?: 0
     fun setInt(k: String, v: Int, saveNow: Boolean = true) {
         ints[k] = v
         if (saveNow) scheduleSave()
+        overlayEventSignal++
     }
     fun str(k: String) = strs[k] ?: ""
-    fun setStr(k: String, v: String) { strs[k] = v; scheduleSave() }
+    fun setStr(k: String, v: String) {
+        strs[k] = v
+        scheduleSave()
+        overlayEventSignal++
+    }
 
     fun switchDex(v: Boolean) {
         dexOn = v
         scheduleSave()
         overlayEventSignal++
+        OverlayTaskbarService.syncServiceState(getApplication(), this)
     }
 
     fun openLockEditor(fromScreen: Screen) {
@@ -254,25 +390,6 @@ class DexViewModel(app: Application) : AndroidViewModel(app) {
         }
         items.clear()
         items.addAll(defaultItems())
-        scheduleSave()
-    }
-
-    // ---- Custom Icons ------------------------------------------------------
-    fun setCustomIconFromUri(pkg: String, uri: Uri): Boolean {
-        val path = CustomIconHelper.saveCustomIconFromUri(getApplication(), pkg, uri) ?: return false
-        customIcons[pkg] = path
-        scheduleSave()
-        return true
-    }
-
-    fun clearCustomIcon(pkg: String) {
-        customIcons.remove(pkg)?.let { CustomIconHelper.deleteIconFile(it) }
-        scheduleSave()
-    }
-
-    fun clearAllCustomIcons() {
-        customIcons.values.toList().forEach { CustomIconHelper.deleteIconFile(it) }
-        customIcons.clear()
         scheduleSave()
     }
 
@@ -379,9 +496,12 @@ class DexViewModel(app: Application) : AndroidViewModel(app) {
             }
             val tbArr = JSONArray().also { a -> pinnedTaskbar.forEach { a.put(it) } }
             val hdArr = JSONArray().also { a -> hiddenApps.forEach { a.put(it) } }
+            val exArr = JSONArray().also { a -> excludedOverlayApps.forEach { a.put(it) } }
+            val colObj = JSONObject().also { o -> overlayAppCollapsed.forEach { (k, v) -> o.put(k, v) } }
             val qsArr = JSONArray().also { a -> quickTiles.forEach { a.put(it) } }
             val secArr = JSONArray().also { a -> quickSections.forEach { a.put(it) } }
             val ciObj = JSONObject().also { o -> customIcons.forEach { (k, v) -> o.put(k, v) } }
+            val csObj = JSONObject().also { o -> customIconSources.forEach { (k, v) -> o.put(k, v) } }
             val f = JSONObject().also { o -> flags.forEach { (k, v) -> o.put(k, v) } }
             val n = JSONObject().also { o -> ints.forEach { (k, v) -> o.put(k, v) } }
             val s = JSONObject().also { o -> strs.forEach { (k, v) -> o.put(k, v) } }
@@ -389,9 +509,12 @@ class DexViewModel(app: Application) : AndroidViewModel(app) {
                 .putString("items", arr.toString())
                 .putString("pinned_tb", tbArr.toString())
                 .putString("hidden_apps", hdArr.toString())
+                .putString("excluded_overlay", exArr.toString())
+                .putString("overlay_collapsed", colObj.toString())
                 .putString("quick_tiles", qsArr.toString())
                 .putString("quick_sections", secArr.toString())
                 .putString("custom_icons", ciObj.toString())
+                .putString("custom_icon_sources", csObj.toString())
                 .putString("flags", f.toString())
                 .putString("ints", n.toString())
                 .putString("strs", s.toString())
@@ -498,12 +621,37 @@ class DexViewModel(app: Application) : AndroidViewModel(app) {
         }
 
         runCatching {
+            prefs.getString("excluded_overlay", null)?.let { j ->
+                val a = JSONArray(j)
+                for (i in 0 until a.length()) {
+                    val pkg = a.optString(i)
+                    if (pkg.isNotBlank()) excludedOverlayApps.add(pkg)
+                }
+            }
+        }
+
+        runCatching {
+            prefs.getString("overlay_collapsed", null)?.let { j ->
+                val o = JSONObject(j)
+                o.keys().forEach { pkg -> overlayAppCollapsed[pkg] = o.optBoolean(pkg, false) }
+            }
+        }
+
+        runCatching {
             prefs.getString("custom_icons", null)?.let { j ->
                 val o = JSONObject(j)
                 o.keys().forEach { pkg ->
                     val path = o.optString(pkg)
                     if (path.isNotBlank() && java.io.File(path).exists()) {
                         customIcons[pkg] = path
+                    }
+                }
+            }
+            prefs.getString("custom_icon_sources", null)?.let { j ->
+                val o = JSONObject(j)
+                o.keys().forEach { pkg ->
+                    if (customIcons.containsKey(pkg)) {
+                        customIconSources[pkg] = o.optString(pkg)
                     }
                 }
             }

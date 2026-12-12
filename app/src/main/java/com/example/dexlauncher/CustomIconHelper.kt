@@ -6,11 +6,24 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.core.graphics.drawable.toBitmap
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.ConcurrentHashMap
 
+/**
+ * Quản lý icon tuỳ chỉnh cho từng ứng dụng (192x192 PNG lưu nội bộ + cache RAM):
+ * hỗ trợ 3 nguồn: (1) ảnh từ thư viện, (2) icon từ gói Icon Pack, (3) icon của một ứng dụng bất kỳ khác.
+ */
 object CustomIconHelper {
-    private val cache = HashMap<String, ImageBitmap>()
+    private val cache = ConcurrentHashMap<String, ImageBitmap>()
+
+    private fun destFile(context: Context, pkg: String): File {
+        val dir = File(context.filesDir, "icons")
+        if (!dir.exists()) dir.mkdirs()
+        val safeName = pkg.replace(Regex("[^a-zA-Z0-9._-]"), "_") + ".png"
+        return File(dir, safeName)
+    }
 
     fun saveCustomIconFromUri(context: Context, pkg: String, uri: Uri): String? {
         return runCatching {
@@ -26,14 +39,41 @@ object CustomIconHelper {
             if (squared !== raw && squared !== scaled) squared.recycle()
             if (raw !== scaled) raw.recycle()
 
-            val dir = File(context.filesDir, "icons")
-            if (!dir.exists()) dir.mkdirs()
-            val safeName = pkg.replace(Regex("[^a-zA-Z0-9._-]"), "_") + ".png"
-            val dest = File(dir, safeName)
+            val dest = destFile(context, pkg)
             FileOutputStream(dest).use { out ->
                 scaled.compress(Bitmap.CompressFormat.PNG, 100, out)
             }
             cache[dest.absolutePath] = scaled.asImageBitmap()
+            dest.absolutePath
+        }.getOrNull()
+    }
+
+    fun saveCustomIconFromPack(
+        context: Context,
+        targetPkg: String,
+        packPkg: String,
+        drawableName: String
+    ): String? {
+        val dest = destFile(context, targetPkg)
+        val ib = IconPackHelper.savePackDrawableAsFile(context, packPkg, drawableName, dest) ?: return null
+        cache[dest.absolutePath] = ib
+        return dest.absolutePath
+    }
+
+    fun saveCustomIconFromApp(
+        context: Context,
+        targetPkg: String,
+        sourceAppPkg: String
+    ): String? {
+        return runCatching {
+            val pm = context.packageManager
+            val drawable = pm.getApplicationIcon(sourceAppPkg)
+            val bmp = drawable.toBitmap(192, 192)
+            val dest = destFile(context, targetPkg)
+            FileOutputStream(dest).use { out ->
+                bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
+            }
+            cache[dest.absolutePath] = bmp.asImageBitmap()
             dest.absolutePath
         }.getOrNull()
     }

@@ -12,6 +12,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.automirrored.filled.ViewSidebar
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.*
@@ -42,10 +44,10 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 /**
- * Taskbar 42dp dùng chung cho cả Launcher và Accessibility Overlay:
+ * Taskbar 42dp dùng chung cho cả Launcher và 2 tầng Overlay:
  *  - 3 nút góc trái (||| Đa nhiệm, □ Trang chủ, ◁ Quay lại) kích thước chạm >= 40dp
- *  - Cụm giữa: Tìm kiếm, Ngăn ứng dụng, App thật đã ghim (hỗ trợ icon tuỳ chỉnh) & App gần đây
- *  - Khay hệ thống bên phải: Âm lượng (xét cả ringer & media), Wi-Fi, Pin, Giờ/Ngày
+ *  - Cụm giữa: Tìm kiếm, Ngăn ứng dụng, App thật đã ghim (hỗ trợ icon tuỳ chỉnh & Icon Pack) & App gần đây
+ *  - Khay hệ thống bên phải: Âm lượng, Wi-Fi, Pin, Giờ/Ngày + nút thu gọn nhỏ "⌄" khi chạy dạng overlay
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -59,6 +61,7 @@ fun Taskbar(
     onOpen: (String) -> Unit = {},
     onOpenWithMode: (String, LaunchMode) -> Unit = { pkg, _ -> onOpen(pkg) },
     onRequestCustomIcon: ((AppInfo) -> Unit)? = null,
+    onCollapseOverlay: (() -> Unit)? = null,
     onSystemBarsRehide: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -123,7 +126,7 @@ fun Taskbar(
             properties = PopupProperties(focusable = true)
         ) {
             val actions = buildList {
-                add(QuickActionItem("Mở Cửa sổ nổi", Icons.Default.OpenInNew) {
+                add(QuickActionItem("Mở Cửa sổ nổi", Icons.AutoMirrored.Filled.OpenInNew) {
                     menuAppKey = null
                     onSystemBarsRehide()
                     onOpenWithMode(app.pkg, LaunchMode.FREEFORM)
@@ -138,13 +141,13 @@ fun Taskbar(
                     onSystemBarsRehide()
                     onOpenWithMode(app.pkg, LaunchMode.SPLIT_LEFT)
                 })
-                add(QuickActionItem("Chia đôi Phải", Icons.Default.ViewSidebar) {
+                add(QuickActionItem("Chia đôi Phải", Icons.AutoMirrored.Filled.ViewSidebar) {
                     menuAppKey = null
                     onSystemBarsRehide()
                     onOpenWithMode(app.pkg, LaunchMode.SPLIT_RIGHT)
                 })
                 if (onRequestCustomIcon != null) {
-                    add(QuickActionItem("Đổi icon bằng ảnh…", Icons.Default.Image, separatorBefore = true) {
+                    add(QuickActionItem("Đổi icon…", Icons.Default.Image, separatorBefore = true) {
                         menuAppKey = null
                         onRequestCustomIcon(app)
                     })
@@ -268,7 +271,12 @@ fun Taskbar(
                                 )
                                 .padding(2.dp)
                         ) {
-                            AppTile(app, 28.dp, customIconPath = vm.customIcons[app.pkg])
+                            AppTile(
+                                app = app,
+                                size = 28.dp,
+                                customIconPath = vm.customIcons[app.pkg],
+                                packIcon = vm.packIcons[app.pkg]
+                            )
                             TaskbarPopover(app, keyTag)
                         }
                     }
@@ -296,7 +304,12 @@ fun Taskbar(
                                 .padding(horizontal = 2.dp, vertical = 1.dp)
                         ) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                AppTile(app, 26.dp, customIconPath = vm.customIcons[app.pkg])
+                                AppTile(
+                                    app = app,
+                                    size = 26.dp,
+                                    customIconPath = vm.customIcons[app.pkg],
+                                    packIcon = vm.packIcons[app.pkg]
+                                )
                                 Spacer(Modifier.height(1.dp))
                                 Box(
                                     Modifier
@@ -312,50 +325,72 @@ fun Taskbar(
             }
         }
 
-        // Khay hệ thống bên phải (Pin, Âm thanh, Wi-Fi, Giờ/Ngày)
+        // Khay hệ thống bên phải (Pin, Âm thanh, Wi-Fi, Giờ/Ngày) + nút thu gọn "⌄" ở mép
         Row(
-            Modifier
-                .align(Alignment.CenterEnd)
-                .clip(RoundedCornerShape(10.dp))
-                .clickable { onTray() }
-                .padding(horizontal = 16.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            Modifier.align(Alignment.CenterEnd),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(
-                if (muted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
-                contentDescription = "Âm lượng",
-                tint = Color.White,
-                modifier = Modifier.size(18.dp)
-            )
-            Icon(
-                if (wifiOn) Icons.Default.Wifi else Icons.Default.WifiOff,
-                contentDescription = "Wi-Fi",
-                tint = if (wifiOn) Color.White else Color.White.copy(alpha = 0.5f),
-                modifier = Modifier.size(18.dp)
-            )
-            Box(
+            Row(
                 Modifier
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Color(0xEAE4E4EE))
-                    .padding(horizontal = 8.dp, vertical = 2.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable { onTray() }
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
+                Icon(
+                    if (muted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                    contentDescription = "Âm lượng",
+                    tint = Color.White,
+                    modifier = Modifier.size(18.dp)
+                )
+                Icon(
+                    if (wifiOn) Icons.Default.Wifi else Icons.Default.WifiOff,
+                    contentDescription = "Wi-Fi",
+                    tint = if (wifiOn) Color.White else Color.White.copy(alpha = 0.5f),
+                    modifier = Modifier.size(18.dp)
+                )
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color(0xEAE4E4EE))
+                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        "$batteryPct",
+                        color = Color(0xFF2B2B3A),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
                 Text(
-                    "$batteryPct",
-                    color = Color(0xFF2B2B3A),
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold
+                    now.format(DateTimeFormatter.ofPattern("h:mm a", Locale.ENGLISH)) +
+                        "\n" +
+                        now.format(DateTimeFormatter.ofPattern("EEE, M/d", Locale.ENGLISH)),
+                    color = Color.White,
+                    fontSize = 10.5.sp,
+                    lineHeight = 12.sp,
+                    textAlign = TextAlign.End
                 )
             }
-            Text(
-                now.format(DateTimeFormatter.ofPattern("h:mm a", Locale.ENGLISH)) +
-                    "\n" +
-                    now.format(DateTimeFormatter.ofPattern("EEE, M/d", Locale.ENGLISH)),
-                color = Color.White,
-                fontSize = 11.sp,
-                lineHeight = 13.sp,
-                textAlign = TextAlign.End
-            )
+            if (onCollapseOverlay != null) {
+                Box(
+                    Modifier
+                        .padding(end = 6.dp)
+                        .size(30.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(0x28FFFFFF))
+                        .clickable { onCollapseOverlay() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Default.KeyboardArrowDown,
+                        contentDescription = "Thu gọn Taskbar",
+                        tint = Color.White,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
         }
     }
 }
